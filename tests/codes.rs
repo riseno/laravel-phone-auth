@@ -92,6 +92,54 @@ async fn only_the_newest_code_works() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_try_is_checked_against_the_code_it_was_counted_for() {
+    // A trigger stands in for a new code landing on another server just after the try is
+    // counted, which no timing in a test can hit reliably. SQLite's, as the other databases'
+    // triggers can't change their own table this way.
+    if std::env::var("TEST_DATABASE_URL").is_ok() {
+        return;
+    }
+    let cluster = cluster(1).await;
+    cluster.travel_to(NOW);
+    cluster
+        .on(0, async || {
+            let sms = testing::fake();
+            let hash = async || -> String {
+                db::table("phone_auth_codes")
+                    .filter(col("phone").eq(TAYLOR))
+                    .value("code_hash")
+                    .await
+                    .unwrap()
+                    .unwrap()
+            };
+            PhoneAuth::send_code(TAYLOR).await.unwrap();
+            let (first, first_hash) = (sms.code_for(TAYLOR), hash().await);
+            cluster.travel_to("2026-12-21T09:01:00Z");
+            PhoneAuth::send_code(TAYLOR).await.unwrap();
+            let second_hash = hash().await;
+            if first_hash == second_hash {
+                return;
+            }
+            db::default_connection()
+                .unwrap()
+                .query(db::AssertSqlSafe(format!(
+                    "CREATE TRIGGER replaced_after_the_count AFTER UPDATE OF attempts ON phone_auth_codes \
+                     WHEN NEW.code_hash = '{second_hash}' \
+                     BEGIN UPDATE phone_auth_codes SET code_hash = '{first_hash}', attempts = 0 WHERE id = NEW.id; END"
+                )))
+                .statement()
+                .await
+                .unwrap();
+            assert_eq!(
+                refusal(PhoneAuth::verify(TAYLOR, &first).await),
+                Error::InvalidCode,
+                "the try counted against the second code, so it's checked against the second code"
+            );
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_code_expires_after_its_minutes() {
     let cluster = cluster(1).await;
     cluster.travel_to(NOW);
@@ -202,6 +250,39 @@ async fn numbers_that_cant_get_a_text_are_refused_before_anything_is_sent() {
             );
         })
         .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn numbers_of_no_country_need_001_listed_even_beside_every_country() {
+    // An Iridium satellite phone, a mobile of no country: among the dearest texts to send.
+    const IRIDIUM: &str = "+881612345678";
+    for (countries, allowed) in [
+        ("*", false),
+        ("GB", false),
+        ("*,001", true),
+        ("GB,001", true),
+    ] {
+        let cluster = cluster_with(1, |url, _| {
+            application(url).with_env("PHONE_AUTH_COUNTRIES", countries)
+        })
+        .await;
+        let sent = cluster
+            .on(0, async || {
+                let _sms = testing::fake();
+                PhoneAuth::send_code(IRIDIUM).await
+            })
+            .await;
+        match allowed {
+            true => assert!(sent.is_ok(), "{countries}: {sent:?}"),
+            false => assert_eq!(
+                refusal(sent),
+                Error::CountryNotAllowed {
+                    country: "001".to_owned()
+                },
+                "{countries}"
+            ),
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

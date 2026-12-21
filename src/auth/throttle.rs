@@ -6,6 +6,7 @@ use std::net::IpAddr;
 use laravel::rate_limit::{self, Limit, TooManyAttempts};
 use laravel::time::ToSpan;
 
+use crate::codes::crypto;
 use crate::{Error, Phone, PhoneAuthConfig};
 
 /// Count a send against every limit it falls under, or say how long until it may go. The
@@ -31,7 +32,7 @@ pub(crate) async fn count(
             Limit::per_hour(most(config.ip_sends_per_hour)),
         ));
     }
-    limits.extend(number(phone, config));
+    limits.extend(number(phone, config)?);
     for (key, limit) in limits {
         if let Err(refused) = rate_limit::attempt(&key, limit).await? {
             return Ok(Err(Error::TooManySends {
@@ -45,7 +46,7 @@ pub(crate) async fn count(
 /// How many seconds until `phone`'s limits allow its next code.
 pub(crate) async fn resend_after(phone: &Phone, config: &PhoneAuthConfig) -> laravel::Result<u64> {
     let mut wait = 0;
-    for (key, limit) in number(phone, config) {
+    for (key, limit) in number(phone, config)? {
         if let Err(refused) = rate_limit::check(&key, limit).await? {
             wait = wait.max(seconds(&refused));
         }
@@ -53,23 +54,24 @@ pub(crate) async fn resend_after(phone: &Phone, config: &PhoneAuthConfig) -> lar
     Ok(wait)
 }
 
-/// The number's limits, shortest first.
-fn number(phone: &Phone, config: &PhoneAuthConfig) -> [(String, Limit); 3] {
-    let e164 = phone.e164();
-    [
+/// The number's limits, shortest first, keyed by its hash under the app key: the cache logs a
+/// limit's key, and the rate limiter's own hash of it wouldn't hide a number.
+fn number(phone: &Phone, config: &PhoneAuthConfig) -> laravel::Result<[(String, Limit); 3]> {
+    let number = crypto::number_hashes(phone)?.remove(0);
+    Ok([
         (
-            format!("phone-auth:number:{e164}:resend"),
+            format!("phone-auth:number:{number}:resend"),
             Limit::per(1, config.resend_seconds.seconds()),
         ),
         (
-            format!("phone-auth:number:{e164}:hour"),
+            format!("phone-auth:number:{number}:hour"),
             Limit::per_hour(most(config.sends_per_hour)),
         ),
         (
-            format!("phone-auth:number:{e164}:day"),
+            format!("phone-auth:number:{number}:day"),
             Limit::per_day(most(config.sends_per_day)),
         ),
-    ]
+    ])
 }
 
 /// A setting's limit, which boot checks is at least 1.
@@ -82,10 +84,11 @@ fn seconds(refused: &TooManyAttempts) -> u64 {
     u64::try_from(refused.retry_after().as_millis().div_ceil(1_000)).unwrap_or(u64::MAX)
 }
 
-/// What one client is, for its limit: an IPv4 address, or an IPv6 address's /64, which a single
-/// home or phone is usually given whole.
+/// What one client is, for its limit: an IPv4 address (also when it's written as IPv6,
+/// `::ffff:203.0.113.7`, which would otherwise put every such client in one /64), or an IPv6
+/// address's /64, which a single home or phone is usually given whole.
 fn network(ip: IpAddr) -> String {
-    match ip {
+    match ip.to_canonical() {
         IpAddr::V4(ip) => ip.to_string(),
         IpAddr::V6(ip) => {
             let [a, b, c, d, ..] = ip.segments();
@@ -105,5 +108,12 @@ mod tests {
         assert_eq!(ip("2001:db8:1:2:aaaa::1"), "2001:db8:1:2::/64");
         assert_eq!(ip("2001:db8:1:2:aaaa::1"), ip("2001:db8:1:2:ffff::9"));
         assert_ne!(ip("2001:db8:1:2::1"), ip("2001:db8:1:3::1"));
+    }
+
+    #[test]
+    fn an_ipv4_address_written_as_ipv6_is_the_ipv4_address() {
+        let ip = |text: &str| network(text.parse().unwrap());
+        assert_eq!(ip("::ffff:203.0.113.7"), "203.0.113.7");
+        assert_ne!(ip("::ffff:203.0.113.7"), ip("::ffff:198.51.100.1"));
     }
 }

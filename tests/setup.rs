@@ -2,9 +2,10 @@
 
 mod common;
 
-use common::{APP_KEY, TAYLOR, cluster};
+use common::{APP_KEY, JORDAN, TAYLOR, application, cluster, cluster_with};
 use laravel::db::{self, col};
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use laravel_phone_auth::{PhoneAuth, PhoneAuthServiceProvider, testing};
 use serde_json::json;
 
@@ -39,6 +40,11 @@ async fn boot_names_the_setting_to_fix() {
     refused(
         &[("PHONE_AUTH_BREAKER_MULTIPLE", "1")],
         "PHONE_AUTH_BREAKER_MULTIPLE is 1: give a number of times the average from 2 to 100",
+    )
+    .await;
+    refused(
+        &[("PHONE_AUTH_BREAKER_REMEMBER_DAYS", "0")],
+        "PHONE_AUTH_BREAKER_REMEMBER_DAYS is 0: give a number of days from 1 to 3650",
     )
     .await;
     refused(
@@ -146,4 +152,41 @@ async fn prune_deletes_the_expired_codes_with_their_numbers() {
         })
         .await;
     assert_eq!(left, ["+447700900456"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prune_forgets_the_numbers_not_verified_for_the_remembered_days() {
+    let cluster = cluster_with(1, |url, _| {
+        application(url).with_env("PHONE_AUTH_BREAKER_REMEMBER_DAYS", "30")
+    })
+    .await;
+    for (at, phone) in [
+        ("2026-11-20T09:00:00Z", JORDAN),
+        ("2026-11-22T09:00:00Z", TAYLOR),
+    ] {
+        cluster.travel_to(at);
+        cluster
+            .on(0, async || {
+                let sms = testing::fake();
+                PhoneAuth::send_code(phone).await.unwrap();
+                PhoneAuth::verify(phone, sms.code_for(phone)).await.unwrap();
+            })
+            .await;
+    }
+    cluster.travel_to("2026-12-21T09:00:00Z");
+    cluster
+        .app()
+        .command("phone-auth:prune")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Forgot 1 number not verified in 30 days.");
+    let left: Vec<Timestamp> = cluster
+        .on(0, async || {
+            db::table("phone_auth_numbers")
+                .pluck("verified_at")
+                .await
+                .unwrap()
+        })
+        .await;
+    assert_eq!(left, ["2026-11-22T09:00:00Z".parse::<Timestamp>().unwrap()]);
 }

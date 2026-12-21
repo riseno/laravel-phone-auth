@@ -29,14 +29,14 @@ Boot fails, naming the setting, when:
 | Check | Where |
 | --- | --- |
 | A setting below is out of its range | always |
-| `PHONE_AUTH_COUNTRIES` has a code that isn't an ISO 3166 region, or `*` beside codes | always |
+| `PHONE_AUTH_COUNTRIES` has a code that isn't an ISO 3166 region or `001`, or `*` beside codes other than `001` | always |
 | `PHONE_AUTH_DRIVER` is unknown, or its feature is off in this build | always |
-| `PHONE_AUTH_BREAKER_MULTIPLE` or `PHONE_AUTH_BREAKER_MINIMUM` is out of its range | always |
+| `PHONE_AUTH_BREAKER_MULTIPLE`, `PHONE_AUTH_BREAKER_MINIMUM` or `PHONE_AUTH_BREAKER_REMEMBER_DAYS` is out of its range | always |
 | `PHONE_AUTH_DRIVER` is `log` | production |
 | `PHONE_AUTH_DRIVER` is `twilio-verify` without `TWILIO_VERIFY_SERVICE_SID`, and `TWILIO_ACCOUNT_SID` with `TWILIO_AUTH_TOKEN` or `TWILIO_API_KEY` with `TWILIO_API_SECRET` | production |
 | `PHONE_AUTH_DRIVER` is `sms` and `PHONE_AUTH_SMS_MESSAGE` has no `{code}`, or the sender isn't defined | always |
 | `PHONE_AUTH_DRIVER` is `sms` and the sender is `log`, or Telnyx without `TELNYX_KEY`, or without `SMS_FROM` (or the sender's `from`) and `TELNYX_MESSAGING_PROFILE_ID` | production |
-| The default cache store is `memory` | production |
+| The default cache store is `memory` or `discard`, or a `failover` store that uses `memory` first or falls back to `discard` | production |
 | `PHONE_AUTH_COUNTRIES` is empty | production |
 
 ## Settings
@@ -47,7 +47,7 @@ Boot fails, naming the setting, when:
 | Variable | Field | Default | Range | What it sets |
 | --- | --- | --- | --- | --- |
 | `PHONE_AUTH_DRIVER` | `driver` | `log` | a built driver | Who sends the codes |
-| `PHONE_AUTH_COUNTRIES` | `countries` | empty: every country outside production | ISO 3166 codes, comma-separated, or `*` | Where codes may go |
+| `PHONE_AUTH_COUNTRIES` | `countries` | empty: every country outside production | ISO 3166 codes, comma-separated, or `*`; and `001` | Where codes may go. Numbers of no country (`001`: satellite phones, international networks) only where `001` is listed, `*` or not |
 | `PHONE_AUTH_CODE_LENGTH` | `code_length` | `6` | 6 to 10 | Digits in our own codes |
 | `PHONE_AUTH_CODE_MINUTES` | `code_minutes` | `10` | 1 to 60 | How long a code works |
 | `PHONE_AUTH_MAX_ATTEMPTS` | `max_attempts` | `5` | 1 to 10 | Tries a code allows, the right one included |
@@ -60,7 +60,9 @@ Boot fails, naming the setting, when:
 The limits are Laravel's rate limiter (`laravel::rate_limit`), token buckets in the default cache
 store: a limit of n a span allows a burst of n, then one more each span / n. Their keys are
 `phone-auth:device:{id}`, `phone-auth:ip:{address or /64}` and
-`phone-auth:number:{e164}:{resend,hour,day}`, which the rate limiter stores hashed.
+`phone-auth:number:{hash}:{resend,hour,day}`, where `hash` is the number's HMAC-SHA256 under a key
+derived from `APP_KEY`, so the keys the cache stores and logs don't give the number away. An IPv4
+address written as IPv6 (`::ffff:203.0.113.7`) counts as the IPv4 address.
 
 ## PhoneAuth
 
@@ -73,14 +75,14 @@ store: a limit of n a span allows a burst of n, then one more each span / n. The
 
 `send_code`, in order: refuses inside a transaction; checks the number (and, in production, refuses
 a fictional one); counts the device's, the IP's, then the number's resend, hour and day limits;
-counts the send against its country's breaker; makes the code and keeps its HMAC (replacing the number's last); has the driver send it; dispatches
+counts the send against its country's breaker (a number that verified before goes through while it's paused); makes the code and keeps its HMAC (replacing the number's last); has the driver send it; dispatches
 `CodeSent`, or `SendRefused` for a refusal, the driver's included (a send the driver couldn't make
 is taken off the breaker's count). With `twilio-verify`, Twilio makes and texts the code instead.
 
-`verify`, in order: refuses inside a transaction; checks the number as `send_code` does; counts the
-try on the number's unexpired code with tries left; compares the HMAC in constant time; spends a
-match; counts the verification for the breaker's conversion; dispatches `CodeVerified` or
-`VerificationFailed`. Spaces and dashes in the code are
+`verify`, in order: refuses inside a transaction; checks the number as `send_code` does; reads the
+number's unexpired code and counts the try on that code while it has tries left; compares the HMAC
+in constant time; spends a match; counts the verification for the breaker and remembers the number
+(its keyed hash) in `phone_auth_numbers`; dispatches `CodeVerified` or `VerificationFailed`. Spaces and dashes in the code are
 ignored. With `twilio-verify`, Twilio counts, compares and spends the code instead.
 
 | Type | Fields |
@@ -97,7 +99,7 @@ ignored. With `twilio-verify`, Twilio counts, compares and spends the code inste
 | --- | --- |
 | `Phone::parse(input: &str)` | `Result<Phone, Error>`: `+`, country code and number, with spaces, dashes, dots or brackets, at most 32 characters, a real number (or a drama number), else `InvalidNumber` |
 | `phone.e164()` | `&str`, such as `"+447700900123"`; also `Display`, `AsRef<str>`, `Serialize` |
-| `phone.country()` | `&str`, the ISO 3166 region, such as `"GB"`, `"JE"`; `"001"` for no country |
+| `phone.country()` | `&str`, the ISO 3166 region, such as `"GB"`, `"JE"`; `"001"` for no country, which `PHONE_AUTH_COUNTRIES` must list |
 | `phone.is_mobile()` | `Mobile`, or `FixedLineOrMobile` (US, Canada) in libphonenumber's metadata |
 | `phone.is_fictional()` | Ofcom's `+44 7700 900000`–`900999` or North America's `555-0100`–`555-0199` |
 | `phone.masked()` | `"+44********23"`: the country code and last two digits; also `Debug` |
@@ -139,7 +141,7 @@ listener's error is reported, not returned.
 | `SendRefused` | `phone: Option<Phone>` (`None` for `InvalidNumber`), `error: Error`, `ip`, `device` | A send was refused, by the package or the provider, and nothing went out |
 | `CodeVerified` | `phone: Phone` | A code checked out |
 | `VerificationFailed` | `phone: Phone`, `error: Error` | A code was refused |
-| `CountryPaused` | `country: String`, `sent: u64` (the hour's most), `baseline: f64` (sends an hour) | The breaker paused the country for the rest of the hour, once |
+| `CountryPaused` | `country: String`, `sent: u64` (the hour's most), `baseline: f64` (verified codes an hour) | The breaker paused the country for the rest of the hour, once |
 | `CountryResumed` | `country: String` | The first send to the country after an hour it paused |
 
 ## Drivers
@@ -223,13 +225,17 @@ check. The code's row stays, and the next send replaces it.
 
 | `phone_auth_stats` | `id`; `country` varchar(3); `hour` timestamp, the hour's start in UTC; `sent` and `verified` bigint, default 0; `paused` boolean, default false; unique (`country`, `hour`) |
 
-Migrations `0001_01_05_000101_create_phone_auth_codes_table` and
-`0001_01_05_000102_create_phone_auth_stats_table`. The stats are a row a country an hour, never
-pruned (they hold no number).
+| `phone_auth_numbers` | `id`; `phone_hash` varchar(64) unique, the number's HMAC-SHA256 hex under a key derived from `APP_KEY`, never the number; `verified_at` timestamp, indexed, when it last verified |
+
+Migrations `0001_01_05_000101_create_phone_auth_codes_table`,
+`0001_01_05_000102_create_phone_auth_stats_table` and
+`0001_01_05_000103_create_phone_auth_numbers_table`. The stats are a row a country an hour, never
+pruned (they hold no number). The numbers are a row a number that verified, pruned once it hasn't
+verified in `PHONE_AUTH_BREAKER_REMEMBER_DAYS`.
 
 | Command | Schedule | What it does |
 | --- | --- | --- |
-| `phone-auth:prune` | hourly | Deletes expired codes, with their numbers |
+| `phone-auth:prune` | hourly | Deletes expired codes, with their numbers, and the numbers in `phone_auth_numbers` not verified in `PHONE_AUTH_BREAKER_REMEMBER_DAYS` |
 | `phone-auth:conversion [--days 7]` | | Prints each country's codes sent, verified, and verified %, most sent first |
 
 ## The breaker
@@ -238,14 +244,18 @@ pruned (they hold no number).
 
 | Variable | Field | Default | Range | What it sets |
 | --- | --- | --- | --- | --- |
-| `PHONE_AUTH_BREAKER_MULTIPLE` | `multiple` | `5` | 2 to 100 | Times its hourly average a country may get in an hour |
+| `PHONE_AUTH_BREAKER_MULTIPLE` | `multiple` | `5` | 2 to 100 | Times its hourly average of verified codes a country may get in an hour |
 | `PHONE_AUTH_BREAKER_MINIMUM` | `minimum` | `20` | 1 to 1,000,000 | Codes a country may always get in an hour |
+| `PHONE_AUTH_BREAKER_REMEMBER_DAYS` | `remember_days` | `180` | 1 to 3,650 | Days a number that verified still gets codes while its country is paused |
 
-A country's most this hour is `max(ceil(multiple × average), minimum)`. The average is the sends of
-its unpaused hours in the 7 days before this hour, over the hours since the first of them. A send
-is counted by `UPDATE .. SET sent = sent + 1 WHERE country AND hour AND NOT paused AND sent < most`;
-when that changes no row, `UPDATE .. SET paused = true WHERE .. AND NOT paused` pauses the country,
-and the one send that changed it dispatches `CountryPaused`. The first send of an hour makes its
+A country's most this hour is `max(ceil(multiple × average), minimum)`. The average is the verified
+codes of its unpaused hours in the 7 days before this hour, over the hours since the first of
+them, so sends nobody verifies don't raise it. A send is counted by
+`UPDATE .. SET sent = sent + 1 WHERE country AND hour AND NOT paused AND sent < most`; when that
+changes no row, `UPDATE .. SET paused = true WHERE .. AND NOT paused` pauses the country, and the
+one send that changed it dispatches `CountryPaused`. Then a number in `phone_auth_numbers` that
+verified in the last `PHONE_AUTH_BREAKER_REMEMBER_DAYS`, under the app key or one of
+`APP_PREVIOUS_KEYS`, is counted and sent all the same; any other is `CountryPaused`. The first send of an hour makes its
 row (`insert_or_ignore`), and the one that made it dispatches `CountryResumed` if the country's last
 hour before was paused.
 

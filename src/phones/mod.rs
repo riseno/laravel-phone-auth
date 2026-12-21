@@ -10,6 +10,9 @@ use crate::Error;
 /// The longest input [`Phone::parse`] reads: E.164's 15 digits leave room for spaces and brackets.
 const LONGEST: usize = 32;
 
+/// The region of a number of no country, such as +881's satellite phones.
+pub(crate) const NO_COUNTRY: &str = "001";
+
 /// A real phone number in E.164, with its country and whether it's a mobile.
 ///
 /// `Display`, `AsRef<str>` and `Serialize` give the E.164 form, `"+447700900123"`, to store and
@@ -74,11 +77,10 @@ impl Phone {
             ("GB".to_owned(), true)
         } else if phonenumber::is_valid(&number) {
             (
-                // A number of no country, such as +882's, belongs to the region "001".
                 number
                     .country()
                     .id()
-                    .map_or_else(|| "001".to_owned(), |id| id.as_ref().to_owned()),
+                    .map_or_else(|| NO_COUNTRY.to_owned(), |id| id.as_ref().to_owned()),
                 matches!(
                     number.number_type(&phonenumber::metadata::DATABASE),
                     Type::Mobile | Type::FixedLineOrMobile

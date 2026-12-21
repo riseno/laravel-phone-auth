@@ -4,10 +4,11 @@ use laravel::console::{Console, clap};
 use laravel::container::Registrar;
 use laravel::time::ToSpan;
 
-use crate::{PhoneAuth, codes};
+use crate::{BreakerConfig, PhoneAuth, breaker, codes};
 
 /// Delete the codes that expired, with the numbers they were for: a number that never signed in
-/// is kept no longer than its code works, and an hour.
+/// is kept no longer than its code works, and an hour. Forget, too, the numbers the breaker
+/// remembers that haven't verified in `PHONE_AUTH_BREAKER_REMEMBER_DAYS`.
 #[derive(clap::Parser)]
 #[command(name = "phone-auth:prune")]
 pub(crate) struct Prune;
@@ -17,6 +18,12 @@ impl Prune {
     async fn handle(self, console: &mut Console) -> laravel::Result<()> {
         let pruned = codes::prune().await?;
         console.info(format!("Pruned {pruned} expired codes."));
+        let days = laravel::config().section::<BreakerConfig>().remember_days;
+        let forgotten = breaker::forget(days).await?;
+        let numbers = if forgotten == 1 { "number" } else { "numbers" };
+        console.info(format!(
+            "Forgot {forgotten} {numbers} not verified in {days} days."
+        ));
         Ok(())
     }
 }

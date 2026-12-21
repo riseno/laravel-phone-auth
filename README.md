@@ -75,7 +75,7 @@ pub async fn token(Valid(input): Valid<SignIn>) -> laravel::Result<Json<serde_js
 
 ## Setting up
 
-Register the provider in `src/app.rs`, then run `laravel migrate` for its `phone_auth_codes` table:
+Register the provider in `src/app.rs`, then run `laravel migrate` for its tables (`phone_auth_codes`, `phone_auth_stats` and `phone_auth_numbers`):
 
 ```rust,no_run
 use laravel::Application;
@@ -95,7 +95,9 @@ PHONE_AUTH_COUNTRIES=GB,IE,US,CA
 CACHE_STORE=database
 ```
 
-Booting fails, naming the setting to fix, for a setting out of range or a driver this build doesn't have; and in production for the `log` driver, `twilio-verify` without its service and credentials, `sms` through the `log` sender or a Telnyx sender without its key or number, the `memory` cache store (each server would count alone), or an empty `PHONE_AUTH_COUNTRIES` (`*` allows every country). Every setting is in [docs/api.md](docs/api.md#settings).
+`PHONE_AUTH_COUNTRIES` takes ISO 3166 codes, or `*` for every country. Numbers of no country, `001`, get codes only where `001` is listed too, `*` or not: they're satellite phones (Inmarsat's +870, Iridium's +881) and international networks (+882), among the dearest texts there are and a favourite of SMS pumping. Give `*,001` or `GB,001` if you really mean them.
+
+Booting fails, naming the setting to fix, for a setting out of range or a driver this build doesn't have; and in production for the `log` driver, `twilio-verify` without its service and credentials, `sms` through the `log` sender or a Telnyx sender without its key or number, a cache store the limits can't hold in (`memory`, as each server would count alone, `discard`, which keeps nothing, or a `failover` store that uses `memory` first or falls back to `discard`), or an empty `PHONE_AUTH_COUNTRIES`. Every setting is in [docs/api.md](docs/api.md#settings).
 
 ## Sending a code
 
@@ -115,7 +117,7 @@ pub async fn send(request: ValidRequest<SendCode>) -> laravel::Result<(StatusCod
 }
 ```
 
-`request.ip()` is the client's address once you [trust your load balancer](https://github.com/laravel/rust-framework/blob/0.x/docs/middleware.md#trusting-proxies). An empty device ID counts against no device. `SentCode` says when the number may have its next code and how long this one works, in seconds, for the app's countdown. The code itself is never returned, so a handler can't leak it.
+`request.ip()` is the client's address once you [trust your load balancer](https://github.com/laravel/rust-framework/blob/0.x/docs/middleware.md#trusting-proxies). Trust its addresses rather than `*`, unless every request reaches the app through it: with `*`, a client that reaches the app directly picks its own address in `X-Forwarded-For`, and with it a fresh IP limit each time. The device ID is the client's to choose, so its limit catches a misbehaving app, not a pumper, who sends a new one each time; the IP and number limits and the breaker are what hold. An empty device ID counts against no device. `SentCode` says when the number may have its next code and how long this one works, in seconds, for the app's countdown. The code itself is never returned, so a handler can't leak it.
 
 Call `send_code` and `verify` outside any database transaction of yours: a rollback would undo the sends and tries they count, so inside one they refuse with `InTransaction`.
 
@@ -186,17 +188,19 @@ The client's limits are counted first, so a client over its own can't use up som
 
 ### The per-country breaker
 
-After the limits, each send counts against its country's hour. Once a country's sends this hour reach `PHONE_AUTH_BREAKER_MULTIPLE` (5) times its hourly average over the last 7 days, and at least `PHONE_AUTH_BREAKER_MINIMUM` (20), the breaker trips.
+After the limits, each send counts against its country's hour. Once a country's sends this hour reach `PHONE_AUTH_BREAKER_MULTIPLE` (5) times its hourly average of verified codes over the last 7 days, and at least `PHONE_AUTH_BREAKER_MINIMUM` (20), the breaker trips. The average is of codes people typed in, so the sends nobody verifies, which pumping's are, never raise it, however patiently an attacker stays under the most.
 
-**A trip pauses only that country, and only for the rest of the hour.** Sends to its numbers are `CountryPaused` (503) until the hour ends; every other country keeps sending, and codes already sent still check out. The `CountryPaused` event fires once for your alerts, and `CountryResumed` with the first send after. The count and the check are one `UPDATE`, so every server stops at the same count.
+**A trip pauses only that country, only for the rest of the hour, and only for new numbers.** Sends to numbers there that never verified are `CountryPaused` (503) until the hour ends; numbers that verified in the last `PHONE_AUTH_BREAKER_REMEMBER_DAYS` (180) still get their codes, so someone who trips the breaker on purpose keeps only new sign-ups out, not your users. Every other country keeps sending, and codes already sent still check out. The `CountryPaused` event fires once for your alerts, and `CountryResumed` with the first send after. The count and the check are one `UPDATE`, so every server stops at the same count.
 
-**Before a launch or a campaign, raise `PHONE_AUTH_BREAKER_MINIMUM` first.** The average leaves paused hours out, so an attack can't raise it, and that means honest demand above the minimum stays held at the minimum, hour after hour, until you raise it. Set it above the most codes one country should get in your busiest hour:
+**Before a launch or a campaign, raise `PHONE_AUTH_BREAKER_MINIMUM` first.** The average leaves paused hours out, so honest demand above the minimum from new numbers stays held at the minimum, hour after hour, until you raise it. Set it above the most codes one country should get in your busiest hour:
 
 ```ini
 PHONE_AUTH_BREAKER_MINIMUM=500   # launch week: up to 500 codes an hour to one country
 ```
 
-The average counts from the country's first hour of sends in the week, so a new app isn't held to the empty hours before it.
+The average counts from the country's first hour in the week, so a new app isn't held to the empty hours before it.
+
+To know a number verified, the breaker keeps it in `phone_auth_numbers`: not the number, but its HMAC-SHA256 under a key derived from `APP_KEY` (one under each of `APP_PREVIOUS_KEYS` still counts), with when it last verified. `phone-auth:prune` deletes those that haven't verified in `PHONE_AUTH_BREAKER_REMEMBER_DAYS`. List it in your privacy policy as "a keyed hash of your phone number and when you last signed in with it, kept for 180 days, to keep sign-in working for you during an attack on our texts". A key rotation forgets them once the old key is out of `APP_PREVIOUS_KEYS`.
 
 `phone-auth:conversion` (or `PhoneAuth::conversion().await?`) shows each country's codes sent against codes verified over the last 7 days (`--days` for more). Pumping shows as sends nobody verifies:
 
@@ -337,14 +341,16 @@ Outside tests only `PhoneAuth::verify` makes one, and `testing::verified` refuse
 
 ## Security
 
-- **What's kept.** One row per number that asked: the newest code's HMAC-SHA256 under `APP_KEY` (with the number, so no two numbers' digests match), its expiry and its tries. `phone-auth:prune` runs hourly and deletes expired rows, numbers and all. Codes keep working across an `APP_PREVIOUS_KEYS` rotation. With `twilio-verify` nothing is kept: Twilio holds its codes. The breaker keeps counts a country an hour in `phone_auth_stats`, and no numbers.
+- **What's kept.** One row per number that asked: the newest code's HMAC-SHA256 under `APP_KEY` (with the number, so no two numbers' digests match), its expiry and its tries. `phone-auth:prune` runs hourly and deletes expired rows, numbers and all. Codes keep working across an `APP_PREVIOUS_KEYS` rotation. With `twilio-verify` no code is kept: Twilio holds its codes. The breaker keeps counts a country an hour in `phone_auth_stats`, and the numbers that verified as a keyed hash in `phone_auth_numbers`, for `PHONE_AUTH_BREAKER_REMEMBER_DAYS`. The limits are kept in the cache under the same keyed hash, not the number, since the cache logs its keys and a plain hash of a number is found by hashing every number.
 - **What's logged.** Never a code or a full number, but the `log` driver's line, which shows the code with the number masked, and which production refuses. A provider's refusal (Twilio's, or Telnyx's through `sms`) is logged by HTTP status and error code only, as their messages can hold the number. `Phone`'s `Debug` is masked.
 - **Codes.** Six digits by default (6 to 10), from the operating system's randomness, compared in constant time.
-- **Many servers.** A try is counted by one `UPDATE .. WHERE attempts < max`, and a code spent by one `DELETE`, so tries at once on several servers share the count and a code passes once. The send limits are compare-and-swaps in the shared cache.
+- **Many servers.** A try is counted by one `UPDATE .. WHERE code_hash = .. AND attempts < max`, compared only with the code it counted against, and a code spent by one `DELETE`, so tries at once on several servers share the count, a new code sent meanwhile gets no uncounted try, and a code passes once. The send limits are compare-and-swaps in the shared cache.
 
 ## Limits
 
-- **Someone who knows a number can use up its sends.** The per-number limits count requests for the number, whoever makes them; the client's own limits come first and slow this down.
+- **Someone who knows a number can use up its sends, and its code's tries.** The per-number limits count requests for the number, and a code's tries count wrong codes for it, whoever makes them; the client's own limits come first and slow the sends down. `verify` also tells whether a code is waiting for a number (`ExpiredCode` or `InvalidCode`), as Twilio Verify does.
+- **An IPv6 network bigger than a /64 is many clients.** A host given a /48 has 65,536 /64s, each with its own IP limit; the number limits and the breaker still hold.
+- **Numbers that verified before skip the breaker.** While their country is paused they still get codes, within their own limits (6 a day each), so pumping through them needs a number that once got and typed in a code.
 - **Carrier-grade NAT.** Many phones on a mobile network can share one IPv4 address, and so its 10 an hour; raise `PHONE_AUTH_IP_SENDS_PER_HOUR` if honest users trip it.
 - **Bursts.** The limits are token buckets, so within one hour a number can get its 3, then one more every 20 minutes.
 - **A launch can trip the breaker.** Raise `PHONE_AUTH_BREAKER_MINIMUM` before one: a trip holds that country at the minimum until the hour ends, and demand above it keeps tripping it.

@@ -92,7 +92,8 @@ slot, and `phone-auth:prune` (hourly). Booting fails, naming the setting to fix,
 - a setting is out of range;
 - `PHONE_AUTH_DRIVER` is unknown, or its Cargo feature is off;
 - in production: the driver is `log`, the cache store is `memory` (each server would count
-  alone), or `PHONE_AUTH_COUNTRIES` is empty (`*` allows every country, on purpose).
+  alone) or `discard` (nothing counts), or `PHONE_AUTH_COUNTRIES` is empty (`*` allows every
+  country, on purpose, but numbers of no country, `001`, only when listed).
 
 ## Settings ✓
 
@@ -249,9 +250,12 @@ the last 7 days, and at least `PHONE_AUTH_BREAKER_MINIMUM`, sending there pauses
 hour (`CountryPaused`, an event for the app's Sentry alert). `phone-auth:conversion` prints sent
 against verified per country: pumping shows as sends without verifications.
 
-Built as: the average counts from the country's first hour in the window and leaves paused hours
-out (no ratchet by an attacker, at the price of honest demand above the minimum staying at the
-minimum); the count and the check are one gated `UPDATE`; `CountryResumed { country }` goes with
+Built as: the average is of verified codes, not sends (the security review found an attacker
+could ratchet an average of sends by staying under the most), counts from the country's first
+hour in the window and leaves paused hours out; while a country is paused, numbers that verified
+in the last `PHONE_AUTH_BREAKER_REMEMBER_DAYS` still get codes (`phone_auth_numbers`, a keyed
+hash each), so a deliberate trip keeps only new numbers out; the count and the check are one
+gated `UPDATE`; `CountryResumed { country }` goes with
 the first send after a paused hour; a send the driver couldn't make is given back.
 
 ## Testing ✓

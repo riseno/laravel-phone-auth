@@ -33,9 +33,10 @@ pub(crate) async fn issue(phone: &Phone, config: &PhoneAuthConfig) -> laravel::R
 
 /// Check `code` against `phone`'s newest code, and spend it if it matches, so it passes once.
 ///
-/// The try is counted first, by the one `UPDATE` that finds the code unexpired with tries left,
-/// so tries at once on several servers can't pass `PHONE_AUTH_MAX_ATTEMPTS` between them. The
-/// match is spent by the one `DELETE` that finds it still there.
+/// The try is counted before the compare, by the one `UPDATE` that finds that code unexpired
+/// with tries left, so tries at once on several servers can't pass `PHONE_AUTH_MAX_ATTEMPTS`
+/// between them, and a try is only ever compared with the code it counted against, not a newer
+/// one sent meanwhile. The match is spent by the one `DELETE` that finds it still there.
 pub(crate) async fn check(
     phone: &Phone,
     code: &str,
@@ -44,23 +45,23 @@ pub(crate) async fn check(
     let now = laravel::now().timestamp();
     let waiting = db::table("phone_auth_codes")
         .filter(col("phone").eq(phone.e164()) & col("expires_at").gt(now));
-    let counted = waiting
+    let Some(code_hash) = waiting.clone().value::<String>("code_hash").await? else {
+        return Ok(Err(Error::ExpiredCode));
+    };
+    let this = waiting.filter(col("code_hash").eq(&code_hash));
+    let counted = this
         .clone()
         .filter(col("attempts").lt(config.max_attempts))
         .increment("attempts", 1)
         .await?;
     if counted == 0 {
-        let used_up = waiting.exists().await?;
-        return Ok(Err(if used_up {
+        // Out of tries, or since it was read spent on another server or replaced by a newer code.
+        return Ok(Err(if this.exists().await? {
             Error::TooManyAttempts
         } else {
-            Error::ExpiredCode
+            Error::InvalidCode
         }));
     }
-    // Gone since the count: spent at once on another server, or replaced by a newer code.
-    let Some(code_hash) = waiting.value::<String>("code_hash").await? else {
-        return Ok(Err(Error::InvalidCode));
-    };
     if !crypto::matches(phone, &typed(code), &code_hash)? {
         return Ok(Err(Error::InvalidCode));
     }

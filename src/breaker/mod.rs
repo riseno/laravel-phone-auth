@@ -1,6 +1,7 @@
 //! The per-country breaker: sends and verifications counted per country and hour in
 //! `phone_auth_stats`, and sending to a country paused for the rest of the hour once its sends
-//! pass a multiple of its usual, as SMS pumping makes them.
+//! pass a multiple of its usual verified codes, as SMS pumping makes them. Numbers that verified
+//! before, kept as a keyed hash in `phone_auth_numbers`, still get codes while it's paused.
 
 mod conversion;
 
@@ -9,21 +10,25 @@ use laravel::db::{self, FromRow, col, values};
 use laravel::event::Event;
 use laravel::time::{Dates, Timestamp, ToSpan};
 
+use crate::codes::crypto;
 use crate::{Error, Phone, events};
 
 pub use conversion::{Conversion, PendingConversion};
 
 const STATS: &str = "phone_auth_stats";
+const NUMBERS: &str = "phone_auth_numbers";
 
 /// The breaker's settings, read from the environment when the application starts:
 ///
 /// | Variable | Default | What it sets |
 /// | --- | --- | --- |
-/// | `PHONE_AUTH_BREAKER_MULTIPLE` | `5` | How many times its hourly average over the last 7 days a country may get in an hour, 2 to 100 |
+/// | `PHONE_AUTH_BREAKER_MULTIPLE` | `5` | How many times its hourly average of verified codes over the last 7 days a country may get in an hour, 2 to 100 |
 /// | `PHONE_AUTH_BREAKER_MINIMUM` | `20` | Codes a country may always get in an hour, whatever its average, 1 to 1,000,000 |
+/// | `PHONE_AUTH_BREAKER_REMEMBER_DAYS` | `180` | Days a number that verified still gets codes while its country is paused, 1 to 3,650 |
 ///
-/// The average counts from the country's first hour of sends in the 7 days, and leaves paused
-/// hours out, so a new app isn't held to its first quiet hours and an attack doesn't raise it.
+/// The average is of codes people typed in, so sends nobody verifies, as pumping's are, don't
+/// raise it. It counts from the country's first hour in the 7 days, and leaves paused hours
+/// out, so a new app isn't held to its first quiet hours.
 ///
 /// ```no_run
 /// use laravel::Application;
@@ -37,12 +42,16 @@ const STATS: &str = "phone_auth_stats";
 #[derive(Clone, Debug, Section)]
 #[non_exhaustive]
 pub struct BreakerConfig {
-    /// How many times its hourly average a country may get in an hour.
+    /// How many times its hourly average of verified codes a country may get in an hour.
     #[env("PHONE_AUTH_BREAKER_MULTIPLE", default = 5)]
     pub multiple: i64,
     /// How many codes a country may always get in an hour.
     #[env("PHONE_AUTH_BREAKER_MINIMUM", default = 20)]
     pub minimum: i64,
+    /// How many days a number that verified still gets codes while its country is paused;
+    /// `phone-auth:prune` forgets it after that.
+    #[env("PHONE_AUTH_BREAKER_REMEMBER_DAYS", default = 180)]
+    pub remember_days: i64,
 }
 
 impl BreakerConfig {
@@ -61,13 +70,21 @@ impl BreakerConfig {
             1,
             1_000_000,
             "codes",
+        )?;
+        crate::config::within(
+            "PHONE_AUTH_BREAKER_REMEMBER_DAYS",
+            self.remember_days,
+            1,
+            3_650,
+            "days",
         )
     }
 }
 
 /// The breaker paused sending to `country` for the rest of the hour: `sent` codes went there this
-/// hour, against `baseline` an hour over the last 7 days. Sends there are `CountryPaused` until the
-/// hour ends. Alert on it: it's what SMS pumping looks like.
+/// hour, against `baseline` verified an hour over the last 7 days. Sends there are
+/// `CountryPaused` until the hour ends, but to numbers that verified before. Alert on it: it's
+/// what SMS pumping looks like.
 ///
 /// ```no_run
 /// use laravel::event::{Event, listener};
@@ -106,9 +123,11 @@ pub struct CountryResumed {
 }
 
 /// Count a send to `phone`'s country this hour, or refuse it once the country has had this hour's
-/// most: `PHONE_AUTH_BREAKER_MULTIPLE` times its hourly average, and at least
+/// most: `PHONE_AUTH_BREAKER_MULTIPLE` times its hourly average of verified codes, and at least
 /// `PHONE_AUTH_BREAKER_MINIMUM`. The count and the check are one `UPDATE`, so every server stops
-/// at the same count, and the send that finds the most reached pauses the country, once.
+/// at the same count, and the send that finds the most reached pauses the country, once. A number
+/// that verified before is counted and sent to anyway, so an attacker who trips the breaker on
+/// purpose keeps only new numbers out.
 pub(crate) async fn count(phone: &Phone) -> laravel::Result<Result<(), Error>> {
     let config = laravel::config().section::<BreakerConfig>().clone();
     let (country, hour) = (phone.country(), this_hour()?);
@@ -130,6 +149,7 @@ pub(crate) async fn count(phone: &Phone) -> laravel::Result<Result<(), Error>> {
         return Ok(Ok(()));
     }
     let paused = this
+        .clone()
         .filter(col("paused").eq(false))
         .update(values! { paused: true })
         .await?;
@@ -140,6 +160,10 @@ pub(crate) async fn count(phone: &Phone) -> laravel::Result<Result<(), Error>> {
             baseline,
         })
         .await;
+    }
+    if remembered(phone, &config).await? {
+        this.increment("sent", 1).await?;
+        return Ok(Ok(()));
     }
     Ok(Err(Error::CountryPaused {
         country: country.to_owned(),
@@ -157,7 +181,8 @@ pub(crate) async fn give_back(phone: &Phone) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Count a verification for `phone`'s country this hour.
+/// Count a verification for `phone`'s country this hour, and remember the number, so it still
+/// gets codes while its country is paused.
 pub(crate) async fn verified(phone: &Phone) -> laravel::Result<()> {
     let (country, hour) = (phone.country(), this_hour()?);
     started(country, hour).await?;
@@ -165,7 +190,40 @@ pub(crate) async fn verified(phone: &Phone) -> laravel::Result<()> {
         .filter(col("country").eq(country) & col("hour").eq(hour))
         .increment("verified", 1)
         .await?;
+    db::table(NUMBERS)
+        .upsert(
+            values! {
+                phone_hash: crypto::number_hashes(phone)?.remove(0),
+                verified_at: laravel::now().timestamp(),
+            },
+            ["phone_hash"],
+            ["verified_at"],
+        )
+        .await?;
     Ok(())
+}
+
+/// Whether `phone` verified in the last `PHONE_AUTH_BREAKER_REMEMBER_DAYS`, under the app key or
+/// one of `APP_PREVIOUS_KEYS`.
+async fn remembered(phone: &Phone, config: &BreakerConfig) -> laravel::Result<bool> {
+    let since = laravel::now()
+        .timestamp()
+        .minus(config.remember_days.days());
+    db::table(NUMBERS)
+        .filter(
+            col("phone_hash").is_in(crypto::number_hashes(phone)?) & col("verified_at").gt(since),
+        )
+        .exists()
+        .await
+}
+
+/// Forget the numbers that haven't verified in `days`, `PHONE_AUTH_BREAKER_REMEMBER_DAYS`, and
+/// say how many.
+pub(crate) async fn forget(days: i64) -> laravel::Result<u64> {
+    db::table(NUMBERS)
+        .filter(col("verified_at").le(laravel::now().timestamp().minus(days.days())))
+        .delete()
+        .await
 }
 
 /// Make `country`'s row for `hour`, and say whether this call made it.
@@ -192,16 +250,16 @@ async fn last_paused(country: &str, hour: Timestamp) -> laravel::Result<bool> {
     Ok(paused.unwrap_or(false))
 }
 
-/// `country`'s sends an hour in the 7 days before `hour`, counted from its first hour of sends in
+/// `country`'s verified codes an hour in the 7 days before `hour`, counted from its first hour in
 /// them, paused hours left out.
 async fn baseline(country: &str, hour: Timestamp) -> laravel::Result<f64> {
     #[derive(FromRow)]
     struct Counted {
         hour: Timestamp,
-        sent: i64,
+        verified: i64,
     }
     let counted: Vec<Counted> = db::table(STATS)
-        .select(["hour", "sent"])
+        .select(["hour", "verified"])
         .filter(
             col("country").eq(country)
                 & col("hour").ge(hour.minus(7.days()))
@@ -214,8 +272,8 @@ async fn baseline(country: &str, hour: Timestamp) -> laravel::Result<f64> {
         return Ok(0.0);
     };
     let hours = (hour.as_second() - first.as_second()) / 3_600;
-    let sent: i64 = counted.iter().map(|counted| counted.sent).sum();
-    Ok(sent as f64 / hours as f64)
+    let verified: i64 = counted.iter().map(|counted| counted.verified).sum();
+    Ok(verified as f64 / hours as f64)
 }
 
 /// The start of the hour it is.

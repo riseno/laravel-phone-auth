@@ -1,4 +1,4 @@
-use laravel::config::cache::StoreConfig;
+use laravel::config::cache::{Cache, StoreConfig};
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
@@ -8,10 +8,10 @@ use crate::{BreakerConfig, Error, PhoneAuthConfig, console, drivers, testing};
 
 laravel::db::migrations!(pub(crate) fn migrations = "database/migrations");
 
-/// Registers sign-in by phone: the `phone_auth_codes` migration, the JSON body of each refusal,
-/// the testing fake, and `phone-auth:prune` hourly. Booting fails, with an error that names what
-/// to fix, for a setting out of range or a driver this build doesn't have, and in production for
-/// the `log` driver, the `memory` cache store, or no `PHONE_AUTH_COUNTRIES`.
+/// Registers sign-in by phone: the migrations, the JSON body of each refusal, the testing fake,
+/// and `phone-auth:prune` hourly. Booting fails, with an error that names what to fix, for a
+/// setting out of range or a driver this build doesn't have, and in production for the `log`
+/// driver, the `memory` or `discard` cache store, or no `PHONE_AUTH_COUNTRIES`.
 ///
 /// ```no_run
 /// use laravel::Application;
@@ -65,15 +65,20 @@ impl ServiceProvider for PhoneAuthServiceProvider {
     }
 }
 
-/// The error for a setting production can't run with: the `memory` cache store, which each
-/// server keeps to itself, so the limits would hold only per server, or no countries.
+/// The error for a setting production can't run with: a cache store the limits can't hold in
+/// (see [`unshared`]), or no countries.
 fn production_ready(config: &Config, phone_auth: &PhoneAuthConfig) -> Result<(), Error> {
     let store = &config.cache.default;
-    if matches!(config.cache.stores.get(store), Some(StoreConfig::Memory)) {
+    if let Some((member, first, why)) = unshared(&config.cache, store, true) {
+        let via = match (member == store, first) {
+            (true, _) => String::new(),
+            (false, true) => format!(", which uses {member:?}"),
+            (false, false) => format!(", which falls back to {member:?}"),
+        };
         return Err(Error::config(
             "CACHE_STORE",
             format!(
-                "is {store:?}, a store each server keeps to itself, so the send limits would hold per server: give a store the servers share, such as \"redis\" or \"database\""
+                "is {store:?}{via}, {why}: give a store the servers share, such as \"redis\" or \"database\""
             ),
         ));
     }
@@ -84,6 +89,34 @@ fn production_ready(config: &Config, phone_auth: &PhoneAuthConfig) -> Result<(),
         ));
     }
     Ok(())
+}
+
+/// The store in `name`'s chain that the limits can't hold in, whether every failover on the way
+/// to it uses it first, and why: `memory`, which each server keeps to itself, where it's used
+/// while every store works, and `discard`, which keeps nothing, anywhere in the chain.
+fn unshared<'a>(
+    cache: &'a Cache,
+    name: &'a str,
+    first: bool,
+) -> Option<(&'a str, bool, &'static str)> {
+    match cache.stores.get(name)? {
+        StoreConfig::Memory if first => Some((
+            name,
+            first,
+            "a store each server keeps to itself, so the send limits would hold per server",
+        )),
+        StoreConfig::Discard => Some((
+            name,
+            first,
+            "which keeps nothing, so the send limits would never hold",
+        )),
+        StoreConfig::Failover(failover) => failover
+            .stores
+            .iter()
+            .enumerate()
+            .find_map(|(i, member)| unshared(cache, member, first && i == 0)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -111,5 +144,53 @@ mod tests {
 
         phone_auth.countries = vec!["*".to_owned()];
         assert_eq!(production_ready(&config, &phone_auth), Ok(()));
+    }
+
+    #[test]
+    fn production_refuses_a_cache_store_that_keeps_nothing_even_to_fail_over_to() {
+        let mut config = Config::default();
+        let phone_auth = PhoneAuthConfig {
+            countries: vec!["GB".to_owned()],
+            ..PhoneAuthConfig::default()
+        };
+        let refused = |config: &Config| {
+            production_ready(config, &phone_auth)
+                .unwrap_err()
+                .to_string()
+        };
+
+        config.cache.default = "discard".into();
+        let error = refused(&config);
+        assert!(
+            error.starts_with("CACHE_STORE is \"discard\", which keeps nothing"),
+            "{error}"
+        );
+
+        config
+            .cache
+            .add_store("resilient", StoreConfig::failover(["redis", "discard"]));
+        config.cache.default = "resilient".into();
+        let error = refused(&config);
+        assert!(
+            error.contains("falls back to \"discard\", which keeps nothing"),
+            "{error}"
+        );
+
+        config
+            .cache
+            .add_store("local", StoreConfig::failover(["memory", "database"]));
+        config.cache.default = "local".into();
+        let error = refused(&config);
+        assert!(
+            error.contains("uses \"memory\", a store each server keeps"),
+            "{error}"
+        );
+
+        config.cache.default = "failover".into();
+        assert_eq!(
+            production_ready(&config, &phone_auth),
+            Ok(()),
+            "the database, and memory only while it's down"
+        );
     }
 }

@@ -1,13 +1,14 @@
 use laravel::config::Section;
 
 use crate::Error;
+use crate::phones::NO_COUNTRY;
 
 /// The package's settings, read from the environment when the application starts:
 ///
 /// | Variable | Default | What it sets |
 /// | --- | --- | --- |
 /// | `PHONE_AUTH_DRIVER` | `log` | Who sends the codes: `log`, `twilio-verify` or `sms` |
-/// | `PHONE_AUTH_COUNTRIES` | every country, outside production | The countries codes may go to, as ISO 3166 codes such as `GB,US`, or `*` for every one |
+/// | `PHONE_AUTH_COUNTRIES` | every country, outside production | The countries codes may go to, as ISO 3166 codes such as `GB,US`, or `*` for every one; numbers of no country, such as satellite phones, only with `001` listed too |
 /// | `PHONE_AUTH_CODE_LENGTH` | `6` | Digits in a code the package makes, 6 to 10 |
 /// | `PHONE_AUTH_CODE_MINUTES` | `10` | How long a code works |
 /// | `PHONE_AUTH_MAX_ATTEMPTS` | `5` | Wrong tries a code allows |
@@ -38,7 +39,8 @@ pub struct PhoneAuthConfig {
     #[env("PHONE_AUTH_DRIVER", default = "log")]
     pub driver: String,
     /// The ISO 3166 codes of the countries codes may go to, or `["*"]` for every one. Empty means
-    /// every country outside production, and doesn't boot in production.
+    /// every country outside production, and doesn't boot in production. Numbers of no country,
+    /// `"001"`, such as satellite phones', only go where `"001"` is listed, `*` or not.
     #[env("PHONE_AUTH_COUNTRIES", separator = ",")]
     pub countries: Vec<String>,
     /// How many digits are in a code the package makes.
@@ -72,13 +74,16 @@ impl PhoneAuthConfig {
         laravel::config().section::<Self>().clone()
     }
 
-    /// Whether codes may go to numbers in `country`.
+    /// Whether codes may go to numbers in `country`. Numbers of no country (`"001"`: satellite
+    /// phones and international networks, among the dearest texts there are) go only where
+    /// `"001"` is listed.
     pub(crate) fn allows(&self, country: &str) -> bool {
-        self.countries.is_empty()
-            || self
-                .countries
-                .iter()
-                .any(|allowed| ["*", country].contains(&allowed.trim()))
+        let every = country != NO_COUNTRY;
+        (every && self.countries.is_empty())
+            || self.countries.iter().any(|allowed| {
+                let allowed = allowed.trim();
+                allowed == country || (every && allowed == "*")
+            })
     }
 
     /// The error that names the setting that's out of range, if any.
@@ -132,14 +137,15 @@ impl PhoneAuthConfig {
             within(setting, value, least, most, unit)?;
         }
         let every = self.countries.iter().any(|country| country.trim() == "*");
-        if every && self.countries.len() > 1 {
+        let a_country = |country: &str| !["*", NO_COUNTRY].contains(&country.trim());
+        if every && self.countries.iter().any(|country| a_country(country)) {
             return Err(Error::config(
                 "PHONE_AUTH_COUNTRIES",
-                "has * beside countries: give * alone for every country, or only the countries",
+                "has * beside countries: give * alone for every country (and 001 for numbers of no country), or only the countries",
             ));
         }
         for country in self.countries.iter().map(|country| country.trim()) {
-            if country != "*" && country.parse::<phonenumber::country::Id>().is_err() {
+            if a_country(country) && country.parse::<phonenumber::country::Id>().is_err() {
                 return Err(Error::config(
                     "PHONE_AUTH_COUNTRIES",
                     format!(
@@ -214,5 +220,15 @@ mod tests {
             with(&[]).allows("JE"),
             "empty allows every country outside production"
         );
+
+        assert!(
+            !with(&["*"]).allows("001") && !with(&[]).allows("001"),
+            "numbers of no country need 001 listed"
+        );
+        assert_eq!(with(&["*", "001"]).check(), Ok(()));
+        assert!(with(&["*", "001"]).allows("001"));
+        assert!(with(&["GB", " 001"]).allows("001"));
+        let error = with(&["*", "GB", "001"]).check().unwrap_err().to_string();
+        assert!(error.contains("give * alone"), "{error}");
     }
 }

@@ -43,13 +43,34 @@ pub(crate) fn matches(phone: &Phone, code: &str, digest: &str) -> laravel::Resul
         .any(|key| mac(key, phone, code).verify_slice(&stored).is_ok()))
 }
 
+/// `phone` hashed under a key derived from the app key, then under one derived from each of
+/// `APP_PREVIOUS_KEYS`: what the limits' keys and the breaker's verified numbers hold instead of
+/// the number. A plain hash wouldn't hide it, as every number in a country hashes in seconds.
+pub(crate) fn number_hashes(phone: &Phone) -> laravel::Result<Vec<String>> {
+    let encrypter = Encrypter::from_config(&laravel::config().app)?;
+    Ok(encrypter
+        .keys()
+        .map(|key| {
+            let mut derive = hmac(key);
+            derive.update(b"laravel-phone-auth:numbers");
+            let mut number = hmac(&derive.finalize().into_bytes());
+            number.update(phone.e164().as_bytes());
+            hex::encode(number.finalize().into_bytes())
+        })
+        .collect())
+}
+
 fn mac(key: &[u8], phone: &Phone, code: &str) -> Hmac<Sha256> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
+    let mut mac = hmac(key);
     mac.update(b"laravel-phone-auth:");
     mac.update(phone.e164().as_bytes());
     mac.update(b":");
     mac.update(code.as_bytes());
     mac
+}
+
+fn hmac(key: &[u8]) -> Hmac<Sha256> {
+    Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length")
 }
 
 #[cfg(test)]

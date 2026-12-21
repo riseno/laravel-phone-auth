@@ -6,6 +6,7 @@ mod common;
 use std::net::IpAddr;
 
 use common::{TAYLOR, application, cluster, cluster_with, refusal};
+use laravel::db;
 use laravel_phone_auth::{Error, PhoneAuth, testing};
 
 /// The `i`th of a run of drama numbers, none of them `TAYLOR`.
@@ -164,4 +165,26 @@ async fn the_limits_are_settings() {
     ));
     send("203.0.113.2").await.unwrap();
     assert_eq!(sms.sent().len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_limits_keys_dont_give_the_number_away() {
+    use sha2::{Digest, Sha256};
+
+    let cluster = cluster(1).await;
+    let keys: Vec<String> = cluster
+        .on(0, async || {
+            let _sms = testing::fake();
+            PhoneAuth::send_code(TAYLOR).await.unwrap();
+            db::table("cache").pluck("key").await.unwrap()
+        })
+        .await;
+    // The rate limiter keeps a limit under its plain hash of our key, which the cache also logs:
+    // were the number in ours, hashing every number in the country would find it.
+    let kept_under = |key: String| hex::encode(&Sha256::digest(key.as_bytes())[..16]);
+    assert_eq!(keys.len(), 3, "the number's three limits: {keys:?}");
+    for limit in ["resend", "hour", "day"] {
+        let key = kept_under(format!("phone-auth:number:{TAYLOR}:{limit}"));
+        assert!(keys.iter().all(|kept| !kept.contains(&key)), "{keys:?}");
+    }
 }
