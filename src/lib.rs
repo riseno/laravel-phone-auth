@@ -7,6 +7,7 @@ mod console;
 mod drivers;
 mod error;
 mod events;
+mod integrations;
 mod phones;
 mod service_provider;
 pub mod testing;
@@ -19,6 +20,8 @@ pub use drivers::SmsDriverConfig;
 pub use drivers::TwilioVerifyConfig;
 pub use error::{Error, PhoneAuthError};
 pub use events::{CodeSent, CodeVerified, SendRefused, VerificationFailed};
+#[cfg(feature = "sanctum")]
+pub use integrations::PendingDeviceToken;
 pub use phones::Phone;
 pub use service_provider::PhoneAuthServiceProvider;
 

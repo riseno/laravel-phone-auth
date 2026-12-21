@@ -6,7 +6,7 @@ Sign in with a mobile number and a one-time SMS code for Laravel Rust apps, with
 - **SMS pumping is expensive, so the limits come first.** Only mobiles, only the countries you list, and send limits per number, IP address and device, shared by every server.
 - **Safe on any number of servers.** Codes are kept as their HMAC, checked in constant time, and each try and spend is one statement the database runs alone.
 
-> **Pass 1 is being built.** Built so far: the `log`, `twilio-verify` and `sms` drivers, our own codes, the limits, the events and the testing fake. The `sanctum` feature and the per-country breaker come next, and AWS Notify after the first release; their features exist and say so at boot. The crate isn't on crates.io yet.
+> **Pass 1 is being built.** Built so far: the `log`, `twilio-verify` and `sms` drivers, our own codes, the limits, the events, the testing fake and the `sanctum` feature. The per-country breaker comes next, and AWS Notify after the first release; their features exist and say so at boot. The crate isn't on crates.io yet.
 
 ## Requirements
 
@@ -137,9 +137,21 @@ Only the newest code sent to a number works, for `PHONE_AUTH_CODE_MINUTES` (10),
 
 ## Issuing a token
 
-The package stops at `VerifiedPhone`. Find or create the user by `verified.phone.e164()`, then issue their token with the crate you use.
+By default the package stops at `VerifiedPhone`. Find or create the user by `verified.phone.e164()`, then issue their token with the crate you use.
 
-> *(step 6)* The `sanctum` feature will issue a [laravel-sanctum](https://crates.io/crates/laravel-sanctum) token, one per device: `verified.create_token(&user, &device_id).await?`. The token-free path stays the default.
+With the `sanctum` feature, `create_token` issues a [laravel-sanctum](https://crates.io/crates/laravel-sanctum) `=0.4.1` token, one per device:
+
+```rust,ignore
+let verified = PhoneAuth::verify(&input.phone, &input.code).await?;
+let user = User::for_phone(&verified).await?;            // yours: find or create
+let token = verified
+    .create_token(&user, &input.device_id)               // named by the device's ID
+    .expires_in(180.days())                              // default: never, as laravel-sanctum's
+    .await?;
+Ok(Json(json!({ "token": token.plain_text_token })))
+```
+
+It deletes the user's tokens named by that device ID, then creates one, so signing in again on a device revokes its last token and leaves the others. Sign-ins at once take turns through a lock in the cache store, on any number of servers, so the device keeps one token; call it outside a database transaction for that to hold. `.abilities([..])` narrows what the token may do (default `["*"]`). The user model needs an `i64` key, as laravel-sanctum's `HasApiTokens` does; sign-out, device lists and idle expiry are laravel-sanctum's and yours.
 
 ## Phone numbers
 

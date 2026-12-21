@@ -15,9 +15,9 @@ publish = false
 
 [package.metadata.docs.rs]
 # The code store needs a database driver to build.
-features = ["log", "twilio-verify", "sms", "aws-notify", "laravel/database-sqlite"]
+features = ["log", "twilio-verify", "sms", "aws-notify", "sanctum", "laravel/database-sqlite"]
 
-# One feature for each driver, named as `PHONE_AUTH_DRIVER` names it.
+# One feature for each driver, named as `PHONE_AUTH_DRIVER` names it, and one for tokens.
 [features]
 default = ["log"]
 # Writes our own codes to the log, for development. Booting refuses it in production.
@@ -28,6 +28,8 @@ twilio-verify = []
 sms = []
 # AWS End User Messaging Notify, with our own codes (after the first release).
 aws-notify = []
+# `VerifiedPhone::create_token`: a laravel-sanctum token, one per device.
+sanctum = ["dep:laravel-sanctum"]
 
 [dependencies]
 laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false, features = ["database"] }
@@ -36,6 +38,8 @@ laravel = { package = "laravel-rust", version = "=0.4.0", default-features = fal
 laravel-core = { package = "laravel-rust-core", version = "=0.4.0", default-features = false }
 # Parsing and the number's type and country, from libphonenumber's metadata: Apache-2.0.
 phonenumber = "0.3"
+# Pinned, and its diff read on each upgrade: a young crate on the sign-in path. MIT.
+laravel-sanctum = { version = "=0.4.1", optional = true }
 # The rest are already in laravel-rust's dependency tree.
 getrandom = "0.4"
 hex = "0.4"

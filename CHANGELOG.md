@@ -17,5 +17,6 @@ Pass 1 is being built. For Laravel Rust 0.4 (`laravel-rust =0.4.0`).
 - The `log` driver, and the `aws-notify` feature, which says at boot that it's being built.
 - The `twilio-verify` driver: Twilio Verify makes, texts and checks the codes, after the package's number checks and limits, with Twilio's answers mapped to the package's refusals, `TwilioVerifyConfig` (an account's token or an API key), and boot refusing it in production without them.
 - `Error::CheckFailed` (503), for a check the provider didn't answer.
+- The `sanctum` feature: `VerifiedPhone::create_token(&user, device)`, a laravel-sanctum `=0.4.1` token, one per device, with `.abilities(..)` and `.expires_in(..)`, under a lock shared by every server.
 - The `sms` driver: our own codes in the app's text (`PHONE_AUTH_SMS_MESSAGE`, with `{code}` and `{minutes}`), sent now through `laravel::sms` and `PHONE_AUTH_SMS_SENDER`'s sender, `SmsDriverConfig`, and boot refusing the `log` sender or an incomplete Telnyx sender in production.
 - `Error` with plain messages, JSON bodies and `PhoneAuthError` checks; the events `CodeSent`, `SendRefused`, `CodeVerified` and `VerificationFailed`; `testing::fake()`; `phone-auth:prune`, hourly.

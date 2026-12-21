@@ -602,6 +602,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32fast"
+version = "1.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "critical-section"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1530,6 +1539,7 @@ dependencies = [
  "hmac",
  "laravel-rust",
  "laravel-rust-core",
+ "laravel-sanctum",
  "phonenumber",
  "serde",
  "serde_json",
@@ -2105,6 +2115,22 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "laravel-sanctum"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "832444fe34e340fa5050fef1fb4961a0ce06191cceaa2c5bc3343d31461493e4"
+dependencies = [
+ "crc32fast",
+ "hex",
+ "laravel-rust",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "thiserror",
 ]
 
 [[package]]

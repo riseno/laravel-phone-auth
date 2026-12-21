@@ -264,7 +264,7 @@ Under the fake, codes are ours whatever the driver, the limits, checks and event
 nothing reaches a provider. It panics in production. *(Step 7)* adds what the dogfood asks for, such
 as a `VerifiedPhone` for unit tests and a failing send.
 
-## Tokens: the `sanctum` feature *(step 6)*
+## Tokens: the `sanctum` feature ✓ (step 6)
 
 The owner chose laravel-sanctum, pinned at `=0.4.1`, on 2026-12-21. Without the feature, `verify`
 stops at `VerifiedPhone` and the app issues whatever token it likes; that stays the default. With
@@ -286,8 +286,10 @@ Json(json!({ "token": token.plain_text_token }))
   `device`, then creates one: one token per device, and signing in again on a device revokes its
   last token, not the others. Taking `&VerifiedPhone` means a token is never issued for a number
   that was only typed in.
-- Two sign-ins at once on one device could each leave a token; the step decides between a unique
-  index on Sanctum's table (an app migration it documents) and a lock on the device.
+- Two sign-ins at once on one device could each leave a token, so the delete and create run under a
+  lock in the cache store, one per user (`phone-auth:token:{morph}:{key}`, as the device ID is the
+  client's), shared by every server as the limits are. No app migration. Inside the app's own
+  transaction the lock is released before the commit, so it's documented as outside one.
 - Laravel-sanctum needs `i64` user keys (`HasApiTokens: Model<Key = i64>`); its PR #6 would add
   `type Token` to `impl HasApiTokens`, a breaking change to watch at each upgrade.
 - Sign-out, device lists, idle expiry and throttled `last_used_at` stay the app's, as the token
