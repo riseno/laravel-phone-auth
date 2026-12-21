@@ -1,6 +1,6 @@
 [package]
 name = "laravel-phone-auth"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.99"
 description = "Sign in with a mobile number and a one-time SMS code for Laravel Rust: send and verify through Twilio Verify, AWS Notify, Laravel's SMS or the log, with number checks, a country allowlist and throttles that hold on any number of servers."
