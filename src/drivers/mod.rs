@@ -4,9 +4,16 @@
 
 #[cfg(feature = "log")]
 mod log;
+#[cfg(feature = "twilio-verify")]
+mod twilio_verify;
+
+use laravel::config::Config;
 
 use crate::testing::PhoneAuthFake;
 use crate::{Error, Phone, PhoneAuthConfig, codes};
+
+#[cfg(feature = "twilio-verify")]
+pub use twilio_verify::TwilioVerifyConfig;
 
 /// Every driver `PHONE_AUTH_DRIVER` can name, built or not.
 const NAMES: [&str; 4] = ["log", "twilio-verify", "sms", "aws-notify"];
@@ -15,6 +22,8 @@ const NAMES: [&str; 4] = ["log", "twilio-verify", "sms", "aws-notify"];
 pub(crate) enum Driver {
     #[cfg(feature = "log")]
     Log,
+    #[cfg(feature = "twilio-verify")]
+    TwilioVerify,
     /// The app's tests turned on `testing::fake()`: our own codes, recorded, never sent.
     Fake(PhoneAuthFake),
 }
@@ -33,6 +42,8 @@ impl Driver {
         match name {
             #[cfg(feature = "log")]
             "log" => Ok(Self::Log),
+            #[cfg(feature = "twilio-verify")]
+            "twilio-verify" => Ok(Self::TwilioVerify),
             _ if NAMES.contains(&name) => Err(Error::config(
                 "PHONE_AUTH_DRIVER",
                 format!(
@@ -51,23 +62,26 @@ impl Driver {
         match self {
             #[cfg(feature = "log")]
             Self::Log => "log",
+            #[cfg(feature = "twilio-verify")]
+            Self::TwilioVerify => "twilio-verify",
             Self::Fake(_) => "fake",
         }
     }
 
-    /// Send `phone` a code.
+    /// Send `phone` a code, or say why the provider refused to.
     pub(crate) async fn send(
         &self,
         phone: &Phone,
         config: &PhoneAuthConfig,
-    ) -> laravel::Result<()> {
-        let code = codes::issue(phone, config).await?;
+    ) -> laravel::Result<Result<(), Error>> {
         match self {
             #[cfg(feature = "log")]
-            Self::Log => log::deliver(phone, &code, config),
-            Self::Fake(fake) => fake.record(phone, code),
+            Self::Log => log::deliver(phone, &codes::issue(phone, config).await?, config),
+            #[cfg(feature = "twilio-verify")]
+            Self::TwilioVerify => return twilio_verify::start(phone, config).await,
+            Self::Fake(fake) => fake.record(phone, codes::issue(phone, config).await?),
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     /// Check `code` against the one `phone` was sent last.
@@ -77,18 +91,29 @@ impl Driver {
         code: &str,
         config: &PhoneAuthConfig,
     ) -> laravel::Result<Result<(), Error>> {
-        codes::check(phone, code, config).await
+        match self {
+            #[cfg(feature = "twilio-verify")]
+            Self::TwilioVerify => twilio_verify::check_code(phone, code).await,
+            _ => codes::check(phone, code, config).await,
+        }
     }
 }
 
-/// The error for a driver that `PHONE_AUTH_DRIVER` can't name in this build or environment.
-pub(crate) fn check(config: &PhoneAuthConfig, production: bool) -> Result<(), Error> {
-    Driver::named(&config.driver)?;
-    if production && config.driver == "log" {
-        return Err(Error::config(
+/// The error for a driver that `PHONE_AUTH_DRIVER` can't name in this build, or that can't run
+/// in production as it's set up.
+pub(crate) fn check(config: &Config) -> Result<(), Error> {
+    let driver = Driver::named(&config.section::<PhoneAuthConfig>().driver)?;
+    if !config.app.env.is_production() {
+        return Ok(());
+    }
+    match driver {
+        #[cfg(feature = "log")]
+        Driver::Log => Err(Error::config(
             "PHONE_AUTH_DRIVER",
             "is \"log\", which writes codes to the log, in production: give \"twilio-verify\", \"sms\" or \"aws-notify\"",
-        ));
+        )),
+        #[cfg(feature = "twilio-verify")]
+        Driver::TwilioVerify => twilio_verify::check(config),
+        Driver::Fake(_) => Ok(()),
     }
-    Ok(())
 }

@@ -74,6 +74,14 @@ pub enum Error {
     #[status(503)]
     SendFailed,
 
+    /// The driver couldn't check the code, as its provider didn't answer. It doesn't count as a
+    /// try. The cause is in the log, without the number or the code.
+    #[error(
+        "The PHONE_AUTH_DRIVER couldn't check the code: the cause is in the log at warn; check the provider's status, or catch error.is_check_failed()"
+    )]
+    #[status(503)]
+    CheckFailed,
+
     /// The code is wrong, or was used already. It counts as a try.
     #[error(
         "The code is wrong or used already: ask for it again with error.message(), or catch error.is_invalid_code()"
@@ -149,6 +157,7 @@ impl Error {
                 "We can't send codes to that country right now. Try again later.".to_owned()
             }
             Self::SendFailed => "We couldn't send the code. Try again in a minute.".to_owned(),
+            Self::CheckFailed => "We couldn't check the code. Try again in a minute.".to_owned(),
             Self::InvalidCode => "That code isn't right. Try again.".to_owned(),
             Self::ExpiredCode => "That code has expired. Request a new one.".to_owned(),
             Self::TooManyAttempts => "Too many wrong tries. Request a new code.".to_owned(),
@@ -255,6 +264,7 @@ checks! {
     is_too_many_sends => TooManySends,
     is_country_paused => CountryPaused,
     is_send_failed => SendFailed,
+    is_check_failed => CheckFailed,
     is_invalid_code => InvalidCode,
     is_expired_code => ExpiredCode,
     is_too_many_attempts => TooManyAttempts,

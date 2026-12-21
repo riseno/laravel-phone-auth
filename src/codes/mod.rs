@@ -61,12 +61,7 @@ pub(crate) async fn check(
     let Some(code_hash) = waiting.value::<String>("code_hash").await? else {
         return Ok(Err(Error::InvalidCode));
     };
-    // People type a code from a text in groups, so spaces and dashes between digits are fine.
-    let code: String = code
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
-        .collect();
-    if !crypto::matches(phone, &code, &code_hash)? {
+    if !crypto::matches(phone, &typed(code), &code_hash)? {
         return Ok(Err(Error::InvalidCode));
     }
     // By `phone`, as the count is: on MySQL, finding the row by its primary key instead would
@@ -80,6 +75,14 @@ pub(crate) async fn check(
     } else {
         Err(Error::InvalidCode)
     })
+}
+
+/// `code` as the person typed it, without the spaces and dashes people put between the digits
+/// of a code from a text.
+pub(crate) fn typed(code: &str) -> String {
+    code.chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect()
 }
 
 /// Delete the codes that expired, with the numbers they were for, and say how many.

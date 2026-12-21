@@ -42,7 +42,7 @@ async fn boot_names_the_setting_to_fix() {
     )
     .await;
     refused(
-        &[("PHONE_AUTH_DRIVER", "twilio-verify")],
+        &[("PHONE_AUTH_DRIVER", "aws-notify")],
         "which this build doesn't have",
     )
     .await;

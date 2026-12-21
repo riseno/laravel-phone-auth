@@ -37,8 +37,8 @@ impl PhoneAuth {
     ///
     /// It fails with `InvalidNumber`, `NotMobile` or `CountryNotAllowed` for a number codes can't
     /// go to, `TooManySends` past a limit, `SendFailed` when the driver couldn't send, and
-    /// `InTransaction` inside a database transaction. A refusal before sending dispatches
-    /// `SendRefused`, and a code sent `CodeSent`.
+    /// `InTransaction` inside a database transaction. A refusal, the provider's included,
+    /// dispatches `SendRefused`, and a code sent `CodeSent`.
     ///
     /// ```no_run
     /// use laravel::http::{Json, StatusCode};
@@ -185,7 +185,9 @@ impl PendingCode {
         {
             return self.refuse(Some(phone), error).await;
         }
-        driver.send(&phone, &config).await?;
+        if let Err(error) = driver.send(&phone, &config).await? {
+            return self.refuse(Some(phone), error).await;
+        }
         let resend_after = throttle::resend_after(&phone, &config).await?;
         events::dispatch(CodeSent {
             phone,

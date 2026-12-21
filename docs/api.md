@@ -30,6 +30,7 @@ Boot fails, naming the setting, when:
 | `PHONE_AUTH_COUNTRIES` has a code that isn't an ISO 3166 region, or `*` beside codes | always |
 | `PHONE_AUTH_DRIVER` is unknown, or its feature is off in this build | always |
 | `PHONE_AUTH_DRIVER` is `log` | production |
+| `PHONE_AUTH_DRIVER` is `twilio-verify` without `TWILIO_VERIFY_SERVICE_SID`, and `TWILIO_ACCOUNT_SID` with `TWILIO_AUTH_TOKEN` or `TWILIO_API_KEY` with `TWILIO_API_SECRET` | production |
 | The default cache store is `memory` | production |
 | `PHONE_AUTH_COUNTRIES` is empty | production |
 
@@ -63,17 +64,18 @@ store: a limit of n a span allows a burst of n, then one more each span / n. The
 | `PhoneAuth::send_code(phone: impl AsRef<str>)` | `PendingCode`; awaited, `laravel::Result<SentCode>` | `InvalidNumber`, `NotMobile`, `CountryNotAllowed`, `TooManySends`, `CountryPaused` *(step 5)*, `SendFailed`, `InTransaction`, `Config` |
 | `.ip(ip: IpAddr)` | `PendingCode` | counts `PHONE_AUTH_IP_SENDS_PER_HOUR` |
 | `.device(id: impl Into<String>)` | `PendingCode` | counts `PHONE_AUTH_DEVICE_SENDS_PER_HOUR`; empty counts against no device |
-| `PhoneAuth::verify(phone: impl AsRef<str>, code: impl AsRef<str>)` | `laravel::Result<VerifiedPhone>` | `InvalidNumber`, `NotMobile`, `CountryNotAllowed`, `InvalidCode`, `ExpiredCode`, `TooManyAttempts`, `InTransaction`, `Config` |
+| `PhoneAuth::verify(phone: impl AsRef<str>, code: impl AsRef<str>)` | `laravel::Result<VerifiedPhone>` | `InvalidNumber`, `NotMobile`, `CountryNotAllowed`, `InvalidCode`, `ExpiredCode`, `TooManyAttempts`, `CheckFailed`, `InTransaction`, `Config` |
 
 `send_code`, in order: refuses inside a transaction; checks the number (and, in production, refuses
 a fictional one); counts the device's, the IP's, then the number's resend, hour and day limits;
 makes the code and keeps its HMAC (replacing the number's last); has the driver send it; dispatches
-`CodeSent`, or `SendRefused` for a refusal before sending.
+`CodeSent`, or `SendRefused` for a refusal, the driver's included. With `twilio-verify`, Twilio
+makes and texts the code instead.
 
 `verify`, in order: refuses inside a transaction; checks the number as `send_code` does; counts the
 try on the number's unexpired code with tries left; compares the HMAC in constant time; spends a
 match; dispatches `CodeVerified` or `VerificationFailed`. Spaces and dashes in the code are
-ignored.
+ignored. With `twilio-verify`, Twilio counts, compares and spends the code instead.
 
 | Type | Fields |
 | --- | --- |
@@ -107,6 +109,7 @@ ignored.
 | `TooManySends { retry_after }` | 429 | Too many codes requested. Try again in 42 seconds. (minutes past 90 seconds) | `retry_after`, and the `Retry-After` header |
 | `CountryPaused { country }` *(step 5)* | 503 | We can't send codes to that country right now. Try again later. | `country` |
 | `SendFailed` | 503 | We couldn't send the code. Try again in a minute. | |
+| `CheckFailed` | 503 | We couldn't check the code. Try again in a minute. | |
 | `InvalidCode` | 422 | That code isn't right. Try again. | |
 | `ExpiredCode` | 422 | That code has expired. Request a new one. | |
 | `TooManyAttempts` | 429 | Too many wrong tries. Request a new code. | |
@@ -125,7 +128,7 @@ listener's error is reported, not returned.
 | Event | Fields | When |
 | --- | --- | --- |
 | `CodeSent` | `phone: Phone`, `driver: &'static str` (`"fake"` under the fake), `ip: Option<IpAddr>`, `device: Option<String>` | A code went out |
-| `SendRefused` | `phone: Option<Phone>` (`None` for `InvalidNumber`), `error: Error`, `ip`, `device` | A send was refused before anything went out |
+| `SendRefused` | `phone: Option<Phone>` (`None` for `InvalidNumber`), `error: Error`, `ip`, `device` | A send was refused, by the package or the provider, and nothing went out |
 | `CodeVerified` | `phone: Phone` | A code checked out |
 | `VerificationFailed` | `phone: Phone`, `error: Error` | A code was refused |
 | `CountryPaused`, `CountryResumed` *(step 5)* | `country`, `sent`, `baseline` | The breaker tripped or reset |
@@ -135,9 +138,41 @@ listener's error is reported, not returned.
 | `PHONE_AUTH_DRIVER` | Feature | Codes | Settings |
 | --- | --- | --- | --- |
 | `log` | `log` (default) | ours, logged at `info`: `Sign-in code 123456 (PHONE_AUTH_DRIVER=log)` with `phone` masked and `minutes` | none; refused in production |
-| `twilio-verify` *(step 2)* | `twilio-verify` | Twilio's | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID` |
+| `twilio-verify` | `twilio-verify` | Twilio's, made, texted and checked by Twilio Verify; none kept | `TwilioVerifyConfig`, below; required in production |
 | `sms` *(step 3)* | `sms` | ours, through `laravel::sms` | `PHONE_AUTH_SMS_MESSAGE`, `PHONE_AUTH_SMS_SENDER`; refuses `SMS_SENDER=log` in production |
-| `aws-notify` *(step 4)* | `aws-notify` | ours, through AWS End User Messaging Notify | through laravel-aws |
+| `aws-notify` *(after the first release)* | `aws-notify` | ours, through AWS End User Messaging Notify | through laravel-aws |
+
+### Twilio Verify
+
+`TwilioVerifyConfig`, read from the environment, or set with
+`config.section_mut::<TwilioVerifyConfig>()`. It has no `Debug`, which would show the secrets.
+
+| Variable | Field | What it sets |
+| --- | --- | --- |
+| `TWILIO_VERIFY_SERVICE_SID` | `service_sid` | The Verify service, `VA..`, whose code length, lifetime and tries apply |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | `account_sid`, `auth_token` | The account's credentials |
+| `TWILIO_API_KEY`, `TWILIO_API_SECRET` | `api_key`, `api_secret` | An API key, `SK..`, used instead when both are set |
+
+It posts `To` and `Channel=sms` to `/v2/Services/{service}/Verifications`, and `To` and `Code` to
+`/v2/Services/{service}/VerificationCheck`, with basic auth and a 10-second timeout. The number is
+in the body, never the URL. Twilio's answers become these refusals; any other is logged at `warn`
+by HTTP status and Twilio's error code only, as its messages can hold the number.
+
+| Call | Twilio's answer | Refusal |
+| --- | --- | --- |
+| send | 201 | none: `CodeSent` |
+| send | error 60200 (invalid parameter) | `InvalidNumber` |
+| send | error 60205 (landline) | `NotMobile` |
+| send | error 60605 (geo permissions) | `CountryNotAllowed { country }` |
+| send | error 60203 (too many sends) | `TooManySends`, waiting `PHONE_AUTH_CODE_MINUTES` |
+| send | error 60212 (concurrent requests) | `TooManySends`, waiting 1 second |
+| send | Fraud Guard (60410), any other, or no answer | `SendFailed` |
+| check | `approved` | none: `VerifiedPhone` |
+| check | `pending` | `InvalidCode` |
+| check | `max_attempts_reached`, or error 60202 | `TooManyAttempts` |
+| check | `canceled`, `expired`, or 404 (approved, expired or out of tries already) | `ExpiredCode` |
+| check | error 60200 (a code that isn't 4 to 10 characters) | `InvalidCode` |
+| check | any other, or no answer | `CheckFailed`, not counted as a try |
 
 ## Testing
 
@@ -167,9 +202,9 @@ a migration of its own.
 | Feature | Default | What it adds |
 | --- | --- | --- |
 | `log` | yes | The `log` driver |
-| `twilio-verify` | no | *(step 2)* The `twilio-verify` driver |
+| `twilio-verify` | no | The `twilio-verify` driver and `TwilioVerifyConfig` |
 | `sms` | no | *(step 3)* The `sms` driver |
-| `aws-notify` | no | *(step 4)* The `aws-notify` driver, with laravel-aws |
+| `aws-notify` | no | *(after the first release)* The `aws-notify` driver, with laravel-aws |
 | `sanctum` | no | *(step 6)* `VerifiedPhone::create_token`, with laravel-sanctum `=0.4.1` |
 
 Models and the code store need a database driver: build with one of `laravel/database-sqlite`,

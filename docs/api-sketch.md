@@ -99,7 +99,7 @@ slot, and `phone-auth:prune` (hourly). Booting fails, naming the setting to fix,
 
 | Variable | Default | What it sets |
 | --- | --- | --- |
-| `PHONE_AUTH_DRIVER` | `log` | `log`, `twilio-verify` (step 2), `sms` (step 3), `aws-notify` (step 4) |
+| `PHONE_AUTH_DRIVER` | `log` | `log`, `twilio-verify` ✓, `sms` (step 3), `aws-notify` (after the first release) |
 | `PHONE_AUTH_COUNTRIES` | every country, outside production | ISO 3166 codes, such as `GB,US,IE`, or `*` |
 | `PHONE_AUTH_CODE_LENGTH` | `6` | Digits in our own codes, 6 to 10 |
 | `PHONE_AUTH_CODE_MINUTES` | `10` | How long a code works, 1 to 60 |
@@ -138,7 +138,8 @@ pub async fn send(request: ValidRequest<SendCode>) -> laravel::Result<(StatusCod
 5. sends: our own code (drawn from the OS's randomness, kept as its HMAC under `APP_KEY`, newest
    only, `PHONE_AUTH_CODE_MINUTES`, `PHONE_AUTH_MAX_ATTEMPTS` tries) through `log`, `sms` or
    `aws-notify`; or Twilio's, which Twilio makes and checks. A provider failure is `SendFailed`;
-6. dispatches `CodeSent`; a refusal in 2 to 4 dispatches `SendRefused` instead.
+   a provider's refusal of the number or its own limits is the matching refusal above;
+6. dispatches `CodeSent`; a refusal in 2 to 5 dispatches `SendRefused` instead.
 
 It returns `SentCode { resend_after, expires_in }`: when the number's limits allow the next code,
 and how long this one works.
@@ -161,7 +162,8 @@ pub async fn token(Valid(input): Valid<SignIn>) -> laravel::Result<Json<Value>> 
    code with one `DELETE`, so it passes once on one server. Refusals: `InvalidCode` (wrong, or used
    already), `ExpiredCode` (none waiting: expired, spent, replaced or never sent),
    `TooManyAttempts` (this code's tries are used up);
-3. with Twilio Verify *(step 2)*: Twilio's verdict, mapped to the same refusals;
+3. with Twilio Verify ✓: Twilio's verdict, mapped to the same refusals, and `CheckFailed` (503,
+   not a try) when Twilio doesn't answer;
 4. dispatches `CodeVerified`, or `VerificationFailed` with the refusal;
 5. returns `VerifiedPhone { phone, verified_at }`.
 
@@ -197,6 +199,7 @@ number in production as `InvalidNumber`.
 | `TooManySends` | 429 | Too many codes requested. Try again in 42 seconds. | `retry_after` |
 | `CountryPaused` *(step 5)* | 503 | We can't send codes to that country right now. Try again later. | `country` |
 | `SendFailed` | 503 | We couldn't send the code. Try again in a minute. | |
+| `CheckFailed` ✓ (step 2) | 503 | We couldn't check the code. Try again in a minute. | |
 | `InvalidCode` | 422 | That code isn't right. Try again. | |
 | `ExpiredCode` | 422 | That code has expired. Request a new one. | |
 | `TooManyAttempts` | 429 | Too many wrong tries. Request a new code. | |
@@ -224,9 +227,9 @@ listener never fails a sign-in. `Debug` masks the number.
 | `PHONE_AUTH_DRIVER` | Feature | Codes | Step |
 | --- | --- | --- | --- |
 | `log` | `log` (default) | ours, written to the log at `info` with the number masked; refused in production | ✓ |
-| `twilio-verify` | `twilio-verify` | Twilio's: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID`; Fraud Guard is Twilio's | 2 |
+| `twilio-verify` | `twilio-verify` | Twilio's: `TWILIO_VERIFY_SERVICE_SID`, and `TWILIO_ACCOUNT_SID` with `TWILIO_AUTH_TOKEN` or `TWILIO_API_KEY` with `TWILIO_API_SECRET`; Fraud Guard is Twilio's | ✓ |
 | `sms` | `sms` | ours, through `laravel::sms` (Telnyx), `PHONE_AUTH_SMS_MESSAGE`, `PHONE_AUTH_SMS_SENDER`; refuses `SMS_SENDER=log` in production | 3 |
-| `aws-notify` | `aws-notify` | ours, through AWS End User Messaging Notify with laravel-aws (needs its new service feature first); template and configuration settings to confirm | 4 |
+| `aws-notify` | `aws-notify` | ours, through AWS End User Messaging Notify with laravel-aws (needs its new service feature first); template and configuration settings to confirm | after the first release |
 
 Every driver keeps the number and code out of the log and out of error messages (provider errors
 are logged by status and error code only), and the HTTP calls carry the number in the body, never

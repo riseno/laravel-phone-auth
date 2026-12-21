@@ -56,9 +56,8 @@ impl ServiceProvider for PhoneAuthServiceProvider {
         let config = app.config();
         let phone_auth = config.section::<PhoneAuthConfig>();
         phone_auth.check()?;
-        let production = config.app.env.is_production();
-        drivers::check(phone_auth, production)?;
-        if production {
+        drivers::check(config)?;
+        if config.app.env.is_production() {
             production_ready(config, phone_auth)?;
         }
         Ok(())

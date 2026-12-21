@@ -31,9 +31,10 @@ pub struct CodeSent {
     pub device: Option<String>,
 }
 
-/// A send was refused before anything went out: the number, its country or a limit. `phone` is
-/// `None` when the number wasn't one ([`Error::InvalidNumber`]). Many of these from one IP
-/// address, or to one country, are what SMS pumping looks like.
+/// A send was refused, and nothing went out: the number, its country, a limit or the provider
+/// ([`Error::SendFailed`] when it failed). `phone` is `None` when the number wasn't one
+/// ([`Error::InvalidNumber`]). Many of these from one IP address, or to one country, are what SMS
+/// pumping looks like.
 ///
 /// ```no_run
 /// use laravel::event::{Event, listener};

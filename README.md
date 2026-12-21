@@ -6,7 +6,7 @@ Sign in with a mobile number and a one-time SMS code for Laravel Rust apps, with
 - **SMS pumping is expensive, so the limits come first.** Only mobiles, only the countries you list, and send limits per number, IP address and device, shared by every server.
 - **Safe on any number of servers.** Codes are kept as their HMAC, checked in constant time, and each try and spend is one statement the database runs alone.
 
-> **Pass 1 is being built.** This is the foundation: the `log` driver, our own codes, the limits, the events and the testing fake. Twilio Verify, Laravel's SMS (Telnyx), AWS Notify, the per-country breaker and the `sanctum` feature come next; their features exist and say so at boot. The crate isn't on crates.io yet.
+> **Pass 1 is being built.** Built so far: the `log` and `twilio-verify` drivers, our own codes, the limits, the events and the testing fake. Laravel's SMS (Telnyx), the per-country breaker and the `sanctum` feature come next, and AWS Notify after the first release; their features exist and say so at boot. The crate isn't on crates.io yet.
 
 ## Requirements
 
@@ -95,7 +95,7 @@ PHONE_AUTH_COUNTRIES=GB,IE,US,CA
 CACHE_STORE=database
 ```
 
-Booting fails, naming the setting to fix, for a setting out of range or a driver this build doesn't have; and in production for the `log` driver, the `memory` cache store (each server would count alone), or an empty `PHONE_AUTH_COUNTRIES` (`*` allows every country). Every setting is in [docs/api.md](docs/api.md#settings).
+Booting fails, naming the setting to fix, for a setting out of range or a driver this build doesn't have; and in production for the `log` driver, `twilio-verify` without its service and credentials, the `memory` cache store (each server would count alone), or an empty `PHONE_AUTH_COUNTRIES` (`*` allows every country). Every setting is in [docs/api.md](docs/api.md#settings).
 
 ## Sending a code
 
@@ -202,7 +202,7 @@ match PhoneAuth::verify(phone, code).await {
 | Event | When |
 | --- | --- |
 | `CodeSent` | A code went out: `phone`, `driver`, `ip`, `device` |
-| `SendRefused` | A send was refused before anything went out: the number, its country, or a limit |
+| `SendRefused` | A send was refused, and nothing went out: the number, its country, a limit, or the provider |
 | `CodeVerified` | A code checked out |
 | `VerificationFailed` | A code was wrong, expired or out of tries |
 
@@ -224,9 +224,24 @@ pub async fn watch(event: Event<SendRefused>) -> laravel::Result<()> {
 | `PHONE_AUTH_DRIVER` | Feature | Codes |
 | --- | --- | --- |
 | `log` | `log`, on by default | Ours, written to the log at `info` with the number masked. Refused in production. |
-| `twilio-verify` *(step 2)* | `twilio-verify` | Twilio's, made and checked by Twilio Verify |
+| `twilio-verify` | `twilio-verify` | Twilio's, made, texted and checked by Twilio Verify, so none reaches your database |
 | `sms` *(step 3)* | `sms` | Ours, through Laravel's `laravel::sms` (Telnyx) |
-| `aws-notify` *(step 4)* | `aws-notify` | Ours, through AWS End User Messaging Notify |
+| `aws-notify` *(after the first release)* | `aws-notify` | Ours, through AWS End User Messaging Notify |
+
+### Twilio Verify
+
+Turn on the `twilio-verify` feature, then give the driver a [Verify service](https://console.twilio.com/us1/develop/verify/services) and the account's credentials:
+
+```ini
+PHONE_AUTH_DRIVER=twilio-verify
+TWILIO_VERIFY_SERVICE_SID=VA...
+TWILIO_ACCOUNT_SID=AC...
+TWILIO_AUTH_TOKEN=...
+```
+
+An API key, `TWILIO_API_KEY` and `TWILIO_API_SECRET`, is used instead of the auth token when both are set. Production doesn't boot without the service and one pair.
+
+The number checks and the send limits still run first, so Twilio is never asked to text a number they refuse. The code's length, lifetime and tries are the service's settings in Twilio's console, not `PHONE_AUTH_CODE_LENGTH` and `PHONE_AUTH_MAX_ATTEMPTS`. Set `PHONE_AUTH_CODE_MINUTES` to the service's lifetime (10 minutes unless you change it), so `expires_in` matches. Twilio's refusals become the package's: a number it can't text is `InvalidNumber`, `NotMobile` or `CountryNotAllowed` (its geo permissions), its own send limits are `TooManySends`, and Fraud Guard and outages are `SendFailed`. When Twilio doesn't answer a check, `verify` refuses with `CheckFailed` (503), which doesn't count as a try. Under `testing::fake()` nothing reaches Twilio.
 
 ## Testing your app
 
@@ -253,8 +268,8 @@ It also has `assert_not_sent_to`, `assert_nothing_sent` and `sent()`. It refuses
 
 ## Security
 
-- **What's kept.** One row per number that asked: the newest code's HMAC-SHA256 under `APP_KEY` (with the number, so no two numbers' digests match), its expiry and its tries. `phone-auth:prune` runs hourly and deletes expired rows, numbers and all. Codes keep working across an `APP_PREVIOUS_KEYS` rotation.
-- **What's logged.** Never a code or a full number, but the `log` driver's line, which shows the code with the number masked, and which production refuses. `Phone`'s `Debug` is masked.
+- **What's kept.** One row per number that asked: the newest code's HMAC-SHA256 under `APP_KEY` (with the number, so no two numbers' digests match), its expiry and its tries. `phone-auth:prune` runs hourly and deletes expired rows, numbers and all. Codes keep working across an `APP_PREVIOUS_KEYS` rotation. With `twilio-verify` nothing is kept: Twilio holds its codes.
+- **What's logged.** Never a code or a full number, but the `log` driver's line, which shows the code with the number masked, and which production refuses. Twilio's refusals are logged by HTTP status and error code only, as its messages can hold the number. `Phone`'s `Debug` is masked.
 - **Codes.** Six digits by default (6 to 10), from the operating system's randomness, compared in constant time.
 - **Many servers.** A try is counted by one `UPDATE .. WHERE attempts < max`, and a code spent by one `DELETE`, so tries at once on several servers share the count and a code passes once. The send limits are compare-and-swaps in the shared cache.
 
