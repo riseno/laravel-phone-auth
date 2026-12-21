@@ -99,7 +99,7 @@ slot, and `phone-auth:prune` (hourly). Booting fails, naming the setting to fix,
 
 | Variable | Default | What it sets |
 | --- | --- | --- |
-| `PHONE_AUTH_DRIVER` | `log` | `log`, `twilio-verify` ✓, `sms` (step 3), `aws-notify` (after the first release) |
+| `PHONE_AUTH_DRIVER` | `log` | `log`, `twilio-verify` ✓, `sms` ✓, `aws-notify` (after the first release) |
 | `PHONE_AUTH_COUNTRIES` | every country, outside production | ISO 3166 codes, such as `GB,US,IE`, or `*` |
 | `PHONE_AUTH_CODE_LENGTH` | `6` | Digits in our own codes, 6 to 10 |
 | `PHONE_AUTH_CODE_MINUTES` | `10` | How long a code works, 1 to 60 |
@@ -228,7 +228,7 @@ listener never fails a sign-in. `Debug` masks the number.
 | --- | --- | --- | --- |
 | `log` | `log` (default) | ours, written to the log at `info` with the number masked; refused in production | ✓ |
 | `twilio-verify` | `twilio-verify` | Twilio's: `TWILIO_VERIFY_SERVICE_SID`, and `TWILIO_ACCOUNT_SID` with `TWILIO_AUTH_TOKEN` or `TWILIO_API_KEY` with `TWILIO_API_SECRET`; Fraud Guard is Twilio's | ✓ |
-| `sms` | `sms` | ours, through `laravel::sms` (Telnyx), `PHONE_AUTH_SMS_MESSAGE`, `PHONE_AUTH_SMS_SENDER`; refuses `SMS_SENDER=log` in production | 3 |
+| `sms` | `sms` | ours, through `laravel::sms` (Telnyx), sent now, not queued: `PHONE_AUTH_SMS_MESSAGE` (`{code}`, `{minutes}`; a last line `@domain #{code}` for autofill), `PHONE_AUTH_SMS_SENDER`; refuses the `log` sender and a Telnyx sender without its key or number in production | ✓ |
 | `aws-notify` | `aws-notify` | ours, through AWS End User Messaging Notify with laravel-aws (needs its new service feature first); template and configuration settings to confirm | after the first release |
 
 Every driver keeps the number and code out of the log and out of error messages (provider errors

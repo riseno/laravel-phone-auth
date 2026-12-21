@@ -13,6 +13,8 @@ pub mod testing;
 
 pub use auth::{PendingCode, PhoneAuth, SentCode, VerifiedPhone};
 pub use config::PhoneAuthConfig;
+#[cfg(feature = "sms")]
+pub use drivers::SmsDriverConfig;
 #[cfg(feature = "twilio-verify")]
 pub use drivers::TwilioVerifyConfig;
 pub use error::{Error, PhoneAuthError};

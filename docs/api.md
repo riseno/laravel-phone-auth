@@ -31,6 +31,8 @@ Boot fails, naming the setting, when:
 | `PHONE_AUTH_DRIVER` is unknown, or its feature is off in this build | always |
 | `PHONE_AUTH_DRIVER` is `log` | production |
 | `PHONE_AUTH_DRIVER` is `twilio-verify` without `TWILIO_VERIFY_SERVICE_SID`, and `TWILIO_ACCOUNT_SID` with `TWILIO_AUTH_TOKEN` or `TWILIO_API_KEY` with `TWILIO_API_SECRET` | production |
+| `PHONE_AUTH_DRIVER` is `sms` and `PHONE_AUTH_SMS_MESSAGE` has no `{code}`, or the sender isn't defined | always |
+| `PHONE_AUTH_DRIVER` is `sms` and the sender is `log`, or Telnyx without `TELNYX_KEY`, or without `SMS_FROM` (or the sender's `from`) and `TELNYX_MESSAGING_PROFILE_ID` | production |
 | The default cache store is `memory` | production |
 | `PHONE_AUTH_COUNTRIES` is empty | production |
 
@@ -139,7 +141,7 @@ listener's error is reported, not returned.
 | --- | --- | --- | --- |
 | `log` | `log` (default) | ours, logged at `info`: `Sign-in code 123456 (PHONE_AUTH_DRIVER=log)` with `phone` masked and `minutes` | none; refused in production |
 | `twilio-verify` | `twilio-verify` | Twilio's, made, texted and checked by Twilio Verify; none kept | `TwilioVerifyConfig`, below; required in production |
-| `sms` *(step 3)* | `sms` | ours, through `laravel::sms` | `PHONE_AUTH_SMS_MESSAGE`, `PHONE_AUTH_SMS_SENDER`; refuses `SMS_SENDER=log` in production |
+| `sms` | `sms` | ours, in the app's text, through `laravel::sms` | `SmsDriverConfig`, below, and `laravel::sms`'s own (`SMS_SENDER`, `SMS_FROM`, `TELNYX_KEY`, `TELNYX_MESSAGING_PROFILE_ID`) |
 | `aws-notify` *(after the first release)* | `aws-notify` | ours, through AWS End User Messaging Notify | through laravel-aws |
 
 ### Twilio Verify
@@ -174,6 +176,27 @@ by HTTP status and Twilio's error code only, as its messages can hold the number
 | check | error 60200 (a code that isn't 4 to 10 characters) | `InvalidCode` |
 | check | any other, or no answer | `CheckFailed`, not counted as a try |
 
+### Laravel's SMS
+
+`SmsDriverConfig`, read from the environment, or set with `config.section_mut::<SmsDriverConfig>()`.
+
+| Variable | Field | Default | What it sets |
+| --- | --- | --- | --- |
+| `PHONE_AUTH_SMS_MESSAGE` | `message` | `Your sign-in code is {code}. It expires in {minutes} minutes.` | The text: `{code}` is the code, `{minutes}` its lifetime |
+| `PHONE_AUTH_SMS_SENDER` | `sender` | `SMS_SENDER`'s | The `laravel::sms` sender |
+
+It makes and keeps our own code, then sends with `laravel::sms::to(e164).sender(..).send(text)`,
+which waits for the provider, rather than `queue`, which would keep the code in a job. Any failure
+is `SendFailed`, logged at `warn` by the provider's HTTP status and error code only (Telnyx's
+messages can hold the number), or as "didn't answer", or as a setup problem with the settings to
+check. The code's row stays, and the next send replaces it.
+
+| Autofill | What the text needs |
+| --- | --- |
+| Safari and Chrome (WebOTP), and iOS apps with associated domains | A last line `@your.domain #{code}`; the code fills in only on that domain |
+| iOS Messages | The word "code" near the code |
+| Android apps, SMS Retriever API | The app's 11-character hash on a line of its own, at most 140 bytes in all; before the domain line when both are there |
+
 ## Testing
 
 | Item | What it does |
@@ -203,7 +226,7 @@ a migration of its own.
 | --- | --- | --- |
 | `log` | yes | The `log` driver |
 | `twilio-verify` | no | The `twilio-verify` driver and `TwilioVerifyConfig` |
-| `sms` | no | *(step 3)* The `sms` driver |
+| `sms` | no | The `sms` driver and `SmsDriverConfig` |
 | `aws-notify` | no | *(after the first release)* The `aws-notify` driver, with laravel-aws |
 | `sanctum` | no | *(step 6)* `VerifiedPhone::create_token`, with laravel-sanctum `=0.4.1` |
 

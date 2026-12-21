@@ -14,7 +14,8 @@ Pass 1 is being built. For Laravel Rust 0.4 (`laravel-rust =0.4.0`).
 - Our own codes: six digits by default, kept as their HMAC-SHA256 under `APP_KEY`, newest only, ten minutes, five tries, compared in constant time, and race-free across servers.
 - Send limits per number (one a minute, 3 an hour, 6 a day), per IP address and per device (10 an hour), in the shared cache store.
 - A country allowlist, `PHONE_AUTH_COUNTRIES`, required in production.
-- The `log` driver, and the `sms` and `aws-notify` features, which say at boot that they're being built.
+- The `log` driver, and the `aws-notify` feature, which says at boot that it's being built.
 - The `twilio-verify` driver: Twilio Verify makes, texts and checks the codes, after the package's number checks and limits, with Twilio's answers mapped to the package's refusals, `TwilioVerifyConfig` (an account's token or an API key), and boot refusing it in production without them.
 - `Error::CheckFailed` (503), for a check the provider didn't answer.
+- The `sms` driver: our own codes in the app's text (`PHONE_AUTH_SMS_MESSAGE`, with `{code}` and `{minutes}`), sent now through `laravel::sms` and `PHONE_AUTH_SMS_SENDER`'s sender, `SmsDriverConfig`, and boot refusing the `log` sender or an incomplete Telnyx sender in production.
 - `Error` with plain messages, JSON bodies and `PhoneAuthError` checks; the events `CodeSent`, `SendRefused`, `CodeVerified` and `VerificationFailed`; `testing::fake()`; `phone-auth:prune`, hourly.

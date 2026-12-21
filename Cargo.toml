@@ -24,7 +24,7 @@ default = ["log"]
 log = []
 # Twilio Verify, which makes and checks the codes itself.
 twilio-verify = []
-# Laravel's own `laravel::sms` (Telnyx), with our own codes (step 3, being built).
+# Laravel's own `laravel::sms` (Telnyx), with our own codes.
 sms = []
 # AWS End User Messaging Notify, with our own codes (after the first release).
 aws-notify = []

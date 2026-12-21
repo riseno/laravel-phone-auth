@@ -6,7 +6,7 @@ Sign in with a mobile number and a one-time SMS code for Laravel Rust apps, with
 - **SMS pumping is expensive, so the limits come first.** Only mobiles, only the countries you list, and send limits per number, IP address and device, shared by every server.
 - **Safe on any number of servers.** Codes are kept as their HMAC, checked in constant time, and each try and spend is one statement the database runs alone.
 
-> **Pass 1 is being built.** Built so far: the `log` and `twilio-verify` drivers, our own codes, the limits, the events and the testing fake. Laravel's SMS (Telnyx), the per-country breaker and the `sanctum` feature come next, and AWS Notify after the first release; their features exist and say so at boot. The crate isn't on crates.io yet.
+> **Pass 1 is being built.** Built so far: the `log`, `twilio-verify` and `sms` drivers, our own codes, the limits, the events and the testing fake. The `sanctum` feature and the per-country breaker come next, and AWS Notify after the first release; their features exist and say so at boot. The crate isn't on crates.io yet.
 
 ## Requirements
 
@@ -95,7 +95,7 @@ PHONE_AUTH_COUNTRIES=GB,IE,US,CA
 CACHE_STORE=database
 ```
 
-Booting fails, naming the setting to fix, for a setting out of range or a driver this build doesn't have; and in production for the `log` driver, `twilio-verify` without its service and credentials, the `memory` cache store (each server would count alone), or an empty `PHONE_AUTH_COUNTRIES` (`*` allows every country). Every setting is in [docs/api.md](docs/api.md#settings).
+Booting fails, naming the setting to fix, for a setting out of range or a driver this build doesn't have; and in production for the `log` driver, `twilio-verify` without its service and credentials, `sms` through the `log` sender or a Telnyx sender without its key or number, the `memory` cache store (each server would count alone), or an empty `PHONE_AUTH_COUNTRIES` (`*` allows every country). Every setting is in [docs/api.md](docs/api.md#settings).
 
 ## Sending a code
 
@@ -225,7 +225,7 @@ pub async fn watch(event: Event<SendRefused>) -> laravel::Result<()> {
 | --- | --- | --- |
 | `log` | `log`, on by default | Ours, written to the log at `info` with the number masked. Refused in production. |
 | `twilio-verify` | `twilio-verify` | Twilio's, made, texted and checked by Twilio Verify, so none reaches your database |
-| `sms` *(step 3)* | `sms` | Ours, through Laravel's `laravel::sms` (Telnyx) |
+| `sms` | `sms` | Ours, in your text, through Laravel's `laravel::sms` (Telnyx) |
 | `aws-notify` *(after the first release)* | `aws-notify` | Ours, through AWS End User Messaging Notify |
 
 ### Twilio Verify
@@ -242,6 +242,25 @@ TWILIO_AUTH_TOKEN=...
 An API key, `TWILIO_API_KEY` and `TWILIO_API_SECRET`, is used instead of the auth token when both are set. Production doesn't boot without the service and one pair.
 
 The number checks and the send limits still run first, so Twilio is never asked to text a number they refuse. The code's length, lifetime and tries are the service's settings in Twilio's console, not `PHONE_AUTH_CODE_LENGTH` and `PHONE_AUTH_MAX_ATTEMPTS`. Set `PHONE_AUTH_CODE_MINUTES` to the service's lifetime (10 minutes unless you change it), so `expires_in` matches. Twilio's refusals become the package's: a number it can't text is `InvalidNumber`, `NotMobile` or `CountryNotAllowed` (its geo permissions), its own send limits are `TooManySends`, and Fraud Guard and outages are `SendFailed`. When Twilio doesn't answer a check, `verify` refuses with `CheckFailed` (503), which doesn't count as a try. Under `testing::fake()` nothing reaches Twilio.
+
+### Laravel's SMS
+
+Turn on the `sms` feature, and the package's own codes go out through [`laravel::sms`](https://github.com/laravel/rust-framework/blob/0.x/docs/sms.md) and its sender, now rather than queued, so a failure is `SendFailed` at once and no code waits in a job:
+
+```ini
+PHONE_AUTH_DRIVER=sms
+SMS_SENDER=telnyx
+TELNYX_KEY=...
+SMS_FROM=+15555550150
+PHONE_AUTH_SMS_MESSAGE="{code} is your Housebell code. It expires in {minutes} minutes.\n\n@housebell.app #{code}"
+```
+
+`{code}` is the code and `{minutes}` its lifetime; the default is `Your sign-in code is {code}. It expires in {minutes} minutes.` Phones fill the code in for the person:
+
+- **iOS and Android browsers** (Safari, Chrome's WebOTP) fill it into your site when the last line is `@your.domain #{code}`, and only on that domain, which also stops a phishing page from using it. iOS apps get the same from that line with associated domains, and find a code in any text that says "code".
+- **Android apps** read it with the SMS Retriever API when the text holds the app's 11-character hash, on a line of its own, within 140 bytes. With the domain line too, put the hash just before it.
+
+`PHONE_AUTH_SMS_SENDER` picks a sender other than `SMS_SENDER`'s. Booting fails for a message without `{code}` or a sender that isn't defined, and in production for the `log` sender (which logs the number and the text) or a Telnyx sender missing `TELNYX_KEY`, or both `SMS_FROM` and `TELNYX_MESSAGING_PROFILE_ID`.
 
 ## Testing your app
 
@@ -269,7 +288,7 @@ It also has `assert_not_sent_to`, `assert_nothing_sent` and `sent()`. It refuses
 ## Security
 
 - **What's kept.** One row per number that asked: the newest code's HMAC-SHA256 under `APP_KEY` (with the number, so no two numbers' digests match), its expiry and its tries. `phone-auth:prune` runs hourly and deletes expired rows, numbers and all. Codes keep working across an `APP_PREVIOUS_KEYS` rotation. With `twilio-verify` nothing is kept: Twilio holds its codes.
-- **What's logged.** Never a code or a full number, but the `log` driver's line, which shows the code with the number masked, and which production refuses. Twilio's refusals are logged by HTTP status and error code only, as its messages can hold the number. `Phone`'s `Debug` is masked.
+- **What's logged.** Never a code or a full number, but the `log` driver's line, which shows the code with the number masked, and which production refuses. A provider's refusal (Twilio's, or Telnyx's through `sms`) is logged by HTTP status and error code only, as their messages can hold the number. `Phone`'s `Debug` is masked.
 - **Codes.** Six digits by default (6 to 10), from the operating system's randomness, compared in constant time.
 - **Many servers.** A try is counted by one `UPDATE .. WHERE attempts < max`, and a code spent by one `DELETE`, so tries at once on several servers share the count and a code passes once. The send limits are compare-and-swaps in the shared cache.
 

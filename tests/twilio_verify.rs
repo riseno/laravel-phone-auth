@@ -5,9 +5,7 @@
 
 mod common;
 
-use std::sync::{Arc, Mutex};
-
-use common::{APP_KEY, JORDAN, TAYLOR, application, cluster_with, refusal};
+use common::{APP_KEY, JORDAN, Logs, TAYLOR, application, cluster_with, refusal};
 use laravel::db;
 use laravel::event;
 use laravel::foundation::ApplicationBuilder;
@@ -48,28 +46,6 @@ fn twilio_error(status: u16, code: u32) -> client::FakeResponse {
         "more_info": format!("https://www.twilio.com/docs/errors/{code}"),
         "status": status,
     }))
-}
-
-/// Everything logged on this thread, at any level, until the guard drops.
-fn capture_logs() -> (tracing::subscriber::DefaultGuard, Arc<Mutex<Vec<u8>>>) {
-    struct Log(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Log {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let logs = Arc::new(Mutex::new(Vec::new()));
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_ansi(false)
-        .with_writer(move || Log(writer.clone()))
-        .finish();
-    (tracing::subscriber::set_default(subscriber), logs)
 }
 
 /// A check's answer with `status`.
@@ -158,7 +134,7 @@ async fn twilios_refusals_to_send_become_the_packages() {
         (twilio_error(403, 60410).into(), Error::SendFailed),
         (client::failed_connection(), Error::SendFailed),
     ];
-    let (guard, logs) = capture_logs();
+    let logs = Logs::capture();
     cluster
         .on(0, async || {
             let events = event::fake();
@@ -182,8 +158,7 @@ async fn twilios_refusals_to_send_become_the_packages() {
             events.assert_not_dispatched::<CodeSent>();
         })
         .await;
-    drop(guard);
-    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    let logs = logs.text();
     assert!(logs.contains("Twilio Verify refused the send"), "{logs}");
     assert!(
         logs.contains("Twilio Verify didn't answer the Verifications"),
@@ -208,7 +183,7 @@ async fn twilios_answers_to_a_check_become_the_packages() {
         (twilio_error(500, 20500).into(), Error::CheckFailed),
         (client::failed_connection(), Error::CheckFailed),
     ];
-    let (guard, logs) = capture_logs();
+    let logs = Logs::capture();
     cluster
         .on(0, async || {
             for (answer, expected) in cases {
@@ -217,8 +192,7 @@ async fn twilios_answers_to_a_check_become_the_packages() {
             }
         })
         .await;
-    drop(guard);
-    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    let logs = logs.text();
     assert!(logs.contains("Twilio Verify refused the check"), "{logs}");
     for secret in ["7700900", "123456", "Twilio's message"] {
         assert!(!logs.contains(secret), "{secret:?} in the log: {logs}");

@@ -12,6 +12,7 @@ use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use laravel::db;
 use laravel::foundation::ApplicationBuilder;
@@ -241,4 +242,42 @@ pub fn error(error: &laravel::Error) -> Error {
 /// The refusal of `result`, or a panic if it passed.
 pub fn refusal<T: std::fmt::Debug>(result: laravel::Result<T>) -> Error {
     error(&result.expect_err("refused"))
+}
+
+/// What's logged on this thread, at every level, from `capture` until `text`.
+pub struct Logs {
+    guard: tracing::subscriber::DefaultGuard,
+    written: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Logs {
+    pub fn capture() -> Self {
+        struct Writer(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let writer = written.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || Writer(writer.clone()))
+            .finish();
+        Self {
+            guard: tracing::subscriber::set_default(subscriber),
+            written,
+        }
+    }
+
+    /// Stop capturing, and give what was logged.
+    pub fn text(self) -> String {
+        drop(self.guard);
+        String::from_utf8(self.written.lock().unwrap().clone()).unwrap()
+    }
 }

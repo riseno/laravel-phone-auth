@@ -4,6 +4,8 @@
 
 #[cfg(feature = "log")]
 mod log;
+#[cfg(feature = "sms")]
+mod sms;
 #[cfg(feature = "twilio-verify")]
 mod twilio_verify;
 
@@ -12,6 +14,8 @@ use laravel::config::Config;
 use crate::testing::PhoneAuthFake;
 use crate::{Error, Phone, PhoneAuthConfig, codes};
 
+#[cfg(feature = "sms")]
+pub use sms::SmsDriverConfig;
 #[cfg(feature = "twilio-verify")]
 pub use twilio_verify::TwilioVerifyConfig;
 
@@ -24,6 +28,8 @@ pub(crate) enum Driver {
     Log,
     #[cfg(feature = "twilio-verify")]
     TwilioVerify,
+    #[cfg(feature = "sms")]
+    Sms,
     /// The app's tests turned on `testing::fake()`: our own codes, recorded, never sent.
     Fake(PhoneAuthFake),
 }
@@ -44,6 +50,8 @@ impl Driver {
             "log" => Ok(Self::Log),
             #[cfg(feature = "twilio-verify")]
             "twilio-verify" => Ok(Self::TwilioVerify),
+            #[cfg(feature = "sms")]
+            "sms" => Ok(Self::Sms),
             _ if NAMES.contains(&name) => Err(Error::config(
                 "PHONE_AUTH_DRIVER",
                 format!(
@@ -64,6 +72,8 @@ impl Driver {
             Self::Log => "log",
             #[cfg(feature = "twilio-verify")]
             Self::TwilioVerify => "twilio-verify",
+            #[cfg(feature = "sms")]
+            Self::Sms => "sms",
             Self::Fake(_) => "fake",
         }
     }
@@ -79,6 +89,10 @@ impl Driver {
             Self::Log => log::deliver(phone, &codes::issue(phone, config).await?, config),
             #[cfg(feature = "twilio-verify")]
             Self::TwilioVerify => return twilio_verify::start(phone, config).await,
+            #[cfg(feature = "sms")]
+            Self::Sms => {
+                return sms::deliver(phone, &codes::issue(phone, config).await?, config).await;
+            }
             Self::Fake(fake) => fake.record(phone, codes::issue(phone, config).await?),
         }
         Ok(Ok(()))
@@ -100,20 +114,18 @@ impl Driver {
 }
 
 /// The error for a driver that `PHONE_AUTH_DRIVER` can't name in this build, or that can't run
-/// in production as it's set up.
+/// as it's set up, in production or at all.
 pub(crate) fn check(config: &Config) -> Result<(), Error> {
-    let driver = Driver::named(&config.section::<PhoneAuthConfig>().driver)?;
-    if !config.app.env.is_production() {
-        return Ok(());
-    }
-    match driver {
+    match Driver::named(&config.section::<PhoneAuthConfig>().driver)? {
         #[cfg(feature = "log")]
-        Driver::Log => Err(Error::config(
+        Driver::Log if config.app.env.is_production() => Err(Error::config(
             "PHONE_AUTH_DRIVER",
             "is \"log\", which writes codes to the log, in production: give \"twilio-verify\", \"sms\" or \"aws-notify\"",
         )),
         #[cfg(feature = "twilio-verify")]
-        Driver::TwilioVerify => twilio_verify::check(config),
-        Driver::Fake(_) => Ok(()),
+        Driver::TwilioVerify if config.app.env.is_production() => twilio_verify::check(config),
+        #[cfg(feature = "sms")]
+        Driver::Sms => sms::check(config),
+        _ => Ok(()),
     }
 }
