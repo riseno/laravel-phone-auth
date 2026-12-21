@@ -5,7 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
-The first release, not yet published. For Laravel Rust 0.4 (`laravel-rust =0.4.0`).
+## 0.1.0
+
+Released on 2026-12-21, for Laravel Rust 0.4 (`laravel-rust =0.4.0`).
+
+Sign in with a mobile number and a one-time SMS code: send and verify through Twilio Verify, Laravel's
+SMS or the log, with number checks, a country allowlist, send limits and a per-country breaker that hold
+on any number of servers, and an optional laravel-sanctum token for each device.
 
 ### Added
 

@@ -11,7 +11,6 @@ homepage = "https://packages.atomesh.io/packages/laravel-phone-auth"
 keywords = ["laravel", "sms", "otp", "authentication", "phone"]
 categories = ["web-programming", "authentication"]
 exclude = [".env", "*.sqlite*"]
-publish = false
 
 [package.metadata.docs.rs]
 # The code store needs a database driver to build.

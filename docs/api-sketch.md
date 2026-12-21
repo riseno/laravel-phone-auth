@@ -1,10 +1,21 @@
 # API sketch
 
-**This is the design from before the code, not the API as shipped.** The README and `docs/api.md`
-describe what's built, and they win wherever they differ. The sketch shows the whole public API of
-pass 1 on one screen, the concepts it has and the ones it leaves out, and why. Each heading says
-which step built it (✓). All of pass 1 is built but the `aws-notify` driver, which comes after the
-first release.
+**This is the design from before the code, kept as the record of why the API looks as it does. It is
+not the API as shipped.** The README and `docs/api.md` describe what's built, and they win wherever
+they differ. The "step N" and ✓ marks below are the build plan's, not releases.
+
+What changed after the sketch:
+
+- `Error::CountryPaused { country, retry_after }` carries the seconds left in the paused hour, and is
+  sent as `Retry-After`. The event `CountryPaused` has `country`, `sent` and `baseline` (verified
+  codes an hour, not sends); `CountryResumed` has `country` only.
+- The breaker's average counts verified codes, and numbers that verified recently still get codes
+  while a country is paused (`phone_auth_numbers`).
+- `Error::CheckFailed` (503) was added, and `PhoneAuthError` works on `Error` as well as
+  `laravel::Error`.
+- With the `testing` feature, `testing::verified(phone)` and each event's `fake(..)` were added.
+- The `aws-notify` driver and feature aren't in 0.1.0: `PHONE_AUTH_DRIVER=aws-notify` says so at
+  boot.
 
 ## The whole package in one screen
 
