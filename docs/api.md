@@ -1,8 +1,9 @@
 # API reference
 
 Every public item of `laravel-phone-auth`, its settings, refusals, events, drivers, table and
-command. The [README](../README.md) shows each task; this is the reference. Items marked *(step N)*
-are being built in pass 1 and aren't in the crate yet.
+command. The [README](../README.md) shows each task; this is the reference. An `aws-notify`
+driver, through AWS End User Messaging Notify, comes after the first release; until then
+`PHONE_AUTH_DRIVER=aws-notify` doesn't boot and says so.
 
 - [Setup](#setup)
 - [Settings](#settings)
@@ -85,7 +86,7 @@ ignored. With `twilio-verify`, Twilio counts, compares and spends the code inste
 | Type | Fields |
 | --- | --- |
 | `SentCode` | `resend_after: u64`, seconds until the number's limits allow its next code; `expires_in: u64`, seconds the code works. `Serialize`s as `{"resend_after", "expires_in"}`. |
-| `VerifiedPhone` | `phone: Phone`; `verified_at: Timestamp`. Only `verify` makes one. |
+| `VerifiedPhone` | `phone: Phone`; `verified_at: Timestamp`. Only `verify` makes one, and in tests `testing::verified` (the `testing` feature). |
 | `VerifiedPhone::create_token<U: HasApiTokens + Sync>(&self, user: &U, device: impl Into<String>)` | With `sanctum`: `PendingDeviceToken`; awaited, `laravel::Result<laravel_sanctum::NewAccessToken>`. Under a lock in the cache store on `phone-auth:token:{morph}:{key}` (held up to 10 seconds, waited for up to 5, then a `423` `LockTimeout`), deletes the user's tokens named `device`, then creates one |
 | `.abilities(abilities: impl IntoIterator<Item = impl Into<String>>)` | `PendingDeviceToken`; default `["*"]` |
 | `.expires_in(span: Span)` | `PendingDeviceToken`; `expires_at` is now plus `span`; default `None`, never |
@@ -148,7 +149,6 @@ listener's error is reported, not returned.
 | `log` | `log` (default) | ours, logged at `info`: `Sign-in code 123456 (PHONE_AUTH_DRIVER=log)` with `phone` masked and `minutes` | none; refused in production |
 | `twilio-verify` | `twilio-verify` | Twilio's, made, texted and checked by Twilio Verify; none kept | `TwilioVerifyConfig`, below; required in production |
 | `sms` | `sms` | ours, in the app's text, through `laravel::sms` | `SmsDriverConfig`, below, and `laravel::sms`'s own (`SMS_SENDER`, `SMS_FROM`, `TELNYX_KEY`, `TELNYX_MESSAGING_PROFILE_ID`) |
-| `aws-notify` *(after the first release)* | `aws-notify` | ours, through AWS End User Messaging Notify | through laravel-aws |
 
 ### Twilio Verify
 
@@ -212,6 +212,8 @@ check. The code's row stays, and the next send replaces it.
 | `fake.assert_sent_to(phone)`, `fake.assert_not_sent_to(phone)` | A code was, or wasn't, sent to `phone` |
 | `fake.assert_nothing_sent()` | No code was sent |
 | `fake.sent()` | `Vec<Phone>`, oldest first, once per code |
+| `fake.fail_sends()` | From now on every send fails as `SendFailed`, after the number checks and limits, dispatching `SendRefused` and recording nothing |
+| `testing::verified(phone: &str)` | With the `testing` feature (for `[dev-dependencies]` only): a `VerifiedPhone` verified now, without a code, for unit tests; panics for a number that isn't one, and in production. Outside an application its `verified_at` is the system clock |
 
 ## Database and commands
 
@@ -260,7 +262,7 @@ hour before was paused.
 | `log` | yes | The `log` driver |
 | `twilio-verify` | no | The `twilio-verify` driver and `TwilioVerifyConfig` |
 | `sms` | no | The `sms` driver and `SmsDriverConfig` |
-| `aws-notify` | no | *(after the first release)* The `aws-notify` driver, with laravel-aws |
+| `testing` | no | `testing::verified`; for `[dev-dependencies]` only |
 | `sanctum` | no | `VerifiedPhone::create_token` and `PendingDeviceToken`, with laravel-sanctum `=0.4.1` |
 
 Models and the code store need a database driver: build with one of `laravel/database-sqlite`,

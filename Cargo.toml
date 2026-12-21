@@ -15,7 +15,7 @@ publish = false
 
 [package.metadata.docs.rs]
 # The code store needs a database driver to build.
-features = ["log", "twilio-verify", "sms", "aws-notify", "sanctum", "laravel/database-sqlite"]
+features = ["log", "twilio-verify", "sms", "sanctum", "testing", "laravel/database-sqlite"]
 
 # One feature for each driver, named as `PHONE_AUTH_DRIVER` names it, and one for tokens.
 [features]
@@ -26,8 +26,9 @@ log = []
 twilio-verify = []
 # Laravel's own `laravel::sms` (Telnyx), with our own codes.
 sms = []
-# AWS End User Messaging Notify, with our own codes (after the first release).
-aws-notify = []
+# `testing::verified(phone)`, a `VerifiedPhone` without a code, for the app's unit tests. Turn it
+# on in `[dev-dependencies]` only.
+testing = []
 # `VerifiedPhone::create_token`: a laravel-sanctum token, one per device.
 sanctum = ["dep:laravel-sanctum"]
 

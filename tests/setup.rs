@@ -43,14 +43,21 @@ async fn boot_names_the_setting_to_fix() {
     .await;
     refused(
         &[("PHONE_AUTH_DRIVER", "pigeon")],
-        "PHONE_AUTH_DRIVER is \"pigeon\": give one of [\"log\", \"twilio-verify\", \"sms\", \"aws-notify\"]",
+        "PHONE_AUTH_DRIVER is \"pigeon\": give one of [\"log\", \"twilio-verify\", \"sms\"]",
     )
     .await;
     refused(
         &[("PHONE_AUTH_DRIVER", "aws-notify")],
-        "which this build doesn't have",
+        "PHONE_AUTH_DRIVER is \"aws-notify\", which comes after laravel-phone-auth's first release",
     )
     .await;
+    if !cfg!(feature = "sms") {
+        refused(
+            &[("PHONE_AUTH_DRIVER", "sms")],
+            "PHONE_AUTH_DRIVER is \"sms\", which this build doesn't have: turn on laravel-phone-auth's \"sms\" feature",
+        )
+        .await;
+    }
     refused(
         &[("PHONE_AUTH_COUNTRIES", "GB,UK")],
         "\"UK\", which isn't a country",

@@ -6,7 +6,7 @@ Sign in with a mobile number and a one-time SMS code for Laravel Rust apps, with
 - **SMS pumping is expensive, so the limits come first.** Only mobiles, only the countries you list, and send limits per number, IP address and device, shared by every server.
 - **Safe on any number of servers.** Codes are kept as their HMAC, checked in constant time, and each try and spend is one statement the database runs alone.
 
-> **Pass 1 is being built.** Built so far: the `log`, `twilio-verify` and `sms` drivers, our own codes, the limits, the per-country breaker, the events, the testing fake and the `sanctum` feature. AWS Notify comes after the first release; its feature exists and says so at boot. The crate isn't on crates.io yet.
+> The crate isn't on crates.io yet. An AWS End User Messaging Notify driver, `aws-notify`, comes after the first release.
 
 ## Requirements
 
@@ -133,7 +133,7 @@ verified.verified_at;        // when the code checked out
 # Ok(()) }
 ```
 
-Only the newest code sent to a number works, for `PHONE_AUTH_CODE_MINUTES` (10), and for `PHONE_AUTH_MAX_ATTEMPTS` tries (5); the right code on the last try still passes. Spaces and dashes between digits are fine. `VerifiedPhone` is made only by `verify`, so a function that signs a person in can take a `&VerifiedPhone` and never be called with a number that was only typed in.
+Only the newest code sent to a number works, for `PHONE_AUTH_CODE_MINUTES` (10), and for `PHONE_AUTH_MAX_ATTEMPTS` tries (5); the right code on the last try still passes. Spaces and dashes between digits are fine. Outside tests, `VerifiedPhone` is made only by `verify`, so a function that signs a person in can take a `&VerifiedPhone` and never be called with a number that was only typed in.
 
 ## Issuing a token
 
@@ -186,9 +186,17 @@ The client's limits are counted first, so a client over its own can't use up som
 
 ### The per-country breaker
 
-After the limits, each send counts against its country's hour. Once a country's sends this hour reach `PHONE_AUTH_BREAKER_MULTIPLE` (5) times its hourly average over the last 7 days, and at least `PHONE_AUTH_BREAKER_MINIMUM` (20), sending there pauses for the rest of the hour: `CountryPaused` (503), with the `CountryPaused` event for your alerts, and `CountryResumed` on the first send after. Codes already sent still check out. The count and the check are one `UPDATE`, so every server stops at the same count.
+After the limits, each send counts against its country's hour. Once a country's sends this hour reach `PHONE_AUTH_BREAKER_MULTIPLE` (5) times its hourly average over the last 7 days, and at least `PHONE_AUTH_BREAKER_MINIMUM` (20), the breaker trips.
 
-The average counts from the country's first hour of sends in the week, so a new app isn't held to empty hours, and leaves paused hours out, so an attack can't raise it. That means honest demand above the minimum stays at the minimum until you raise it: set `PHONE_AUTH_BREAKER_MINIMUM` above your busiest honest hour before a launch.
+**A trip pauses only that country, and only for the rest of the hour.** Sends to its numbers are `CountryPaused` (503) until the hour ends; every other country keeps sending, and codes already sent still check out. The `CountryPaused` event fires once for your alerts, and `CountryResumed` with the first send after. The count and the check are one `UPDATE`, so every server stops at the same count.
+
+**Before a launch or a campaign, raise `PHONE_AUTH_BREAKER_MINIMUM` first.** The average leaves paused hours out, so an attack can't raise it, and that means honest demand above the minimum stays held at the minimum, hour after hour, until you raise it. Set it above the most codes one country should get in your busiest hour:
+
+```ini
+PHONE_AUTH_BREAKER_MINIMUM=500   # launch week: up to 500 codes an hour to one country
+```
+
+The average counts from the country's first hour of sends in the week, so a new app isn't held to the empty hours before it.
 
 `phone-auth:conversion` (or `PhoneAuth::conversion().await?`) shows each country's codes sent against codes verified over the last 7 days (`--days` for more). Pumping shows as sends nobody verifies:
 
@@ -232,6 +240,8 @@ match PhoneAuth::verify(phone, code).await {
 | `SendRefused` | A send was refused, and nothing went out: the number, its country, a limit, or the provider |
 | `CodeVerified` | A code checked out |
 | `VerificationFailed` | A code was wrong, expired or out of tries |
+| `CountryPaused` | The breaker paused a country for the rest of the hour: `country`, `sent`, `baseline` |
+| `CountryResumed` | The first send to a country after an hour it was paused |
 
 Listen as to any event; a listener's error is reported, not returned, so it never fails a sign-in. `Debug` masks the numbers, so logging an event logs no number:
 
@@ -253,7 +263,6 @@ pub async fn watch(event: Event<SendRefused>) -> laravel::Result<()> {
 | `log` | `log`, on by default | Ours, written to the log at `info` with the number masked. Refused in production. |
 | `twilio-verify` | `twilio-verify` | Twilio's, made, texted and checked by Twilio Verify, so none reaches your database |
 | `sms` | `sms` | Ours, in your text, through Laravel's `laravel::sms` (Telnyx) |
-| `aws-notify` *(after the first release)* | `aws-notify` | Ours, through AWS End User Messaging Notify |
 
 ### Twilio Verify
 
@@ -310,7 +319,21 @@ sms.assert_sent_to("+447700900123");
 # }
 ```
 
-It also has `assert_not_sent_to`, `assert_nothing_sent` and `sent()`. It refuses to run in production.
+It also has `assert_not_sent_to`, `assert_nothing_sent` and `sent()`, and `sms.fail_sends()` makes every send from then on fail as `SendFailed`, as a provider that's down would. It refuses to run in production.
+
+To unit-test the code that signs a person in without sending a code, turn on the `testing` feature in `[dev-dependencies]` only, and make a `VerifiedPhone` with `testing::verified`:
+
+```toml
+[dev-dependencies]
+laravel-phone-auth = { git = "https://github.com/riseno/laravel-phone-auth", features = ["testing"] }
+```
+
+```rust,ignore
+let verified = laravel_phone_auth::testing::verified("+447700900123");
+let user = User::for_phone(&verified).await?;
+```
+
+Outside tests only `PhoneAuth::verify` makes one, and `testing::verified` refuses to run in production.
 
 ## Security
 
@@ -324,6 +347,7 @@ It also has `assert_not_sent_to`, `assert_nothing_sent` and `sent()`. It refuses
 - **Someone who knows a number can use up its sends.** The per-number limits count requests for the number, whoever makes them; the client's own limits come first and slow this down.
 - **Carrier-grade NAT.** Many phones on a mobile network can share one IPv4 address, and so its 10 an hour; raise `PHONE_AUTH_IP_SENDS_PER_HOUR` if honest users trip it.
 - **Bursts.** The limits are token buckets, so within one hour a number can get its 3, then one more every 20 minutes.
+- **A launch can trip the breaker.** Raise `PHONE_AUTH_BREAKER_MINIMUM` before one: a trip holds that country at the minimum until the hour ends, and demand above it keeps tripping it.
 
 ## Testing the crate
 
@@ -339,7 +363,7 @@ TEST_DATABASE_URL=mysql://root:password@127.0.0.1:34700/phone_auth \
   cargo test --all-features --features laravel/database-mysql --lib --tests
 ```
 
-`tests/distributed.rs` runs ten servers on one database at once.
+`tests/distributed.rs` runs ten servers on one database at once, under the fake and through each driver.
 
 ## License
 

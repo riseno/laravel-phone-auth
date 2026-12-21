@@ -1,6 +1,6 @@
 //! Ten servers on one database and one cache store, as production runs them, all at once: a code
 //! passes on one server once, its tries are counted across all ten, and the send limits hold
-//! between them.
+//! between them, under the fake and through each driver.
 
 mod common;
 
@@ -127,4 +127,115 @@ async fn ten_servers_hold_an_ip_address_to_ten_codes_an_hour() {
     assert_eq!(passed, 10, "{refused:?}");
     let sent: usize = fakes.iter().map(|fake| fake.sent().len()).sum();
     assert_eq!(sent, 10);
+}
+
+/// Ten servers with `envs`, each with one connection, and no fake.
+#[cfg(any(feature = "log", feature = "sms", feature = "twilio-verify"))]
+async fn servers_with(envs: &'static [(&'static str, &'static str)]) -> Cluster {
+    cluster_with(10, |url, _| {
+        application(url)
+            .with_env("DB_MAX_CONNECTIONS", "1")
+            .with_envs(envs.iter().copied())
+    })
+    .await
+}
+
+#[cfg(feature = "log")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn through_the_log_driver_a_code_from_one_server_passes_once_on_ten() {
+    let cluster = servers_with(&[]).await;
+    let logs = common::Logs::capture();
+    cluster
+        .on(3, async || PhoneAuth::send_code(TAYLOR).await.unwrap())
+        .await;
+    let logged = logs.text();
+    let code = logged
+        .split("Sign-in code ")
+        .nth(1)
+        .map(|rest| rest[..6].to_owned())
+        .expect("the log driver's line");
+
+    let results = cluster
+        .race(10, |_| {
+            let code = code.clone();
+            Box::pin(async move { PhoneAuth::verify(TAYLOR, &code).await })
+        })
+        .await;
+    let (passed, refused) = refusals(results);
+    assert_eq!(passed, 1, "{refused:?}");
+}
+
+#[cfg(feature = "sms")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn through_the_sms_driver_ten_servers_text_a_number_once_and_its_code_passes_once() {
+    let cluster = servers_with(&[("PHONE_AUTH_DRIVER", "sms")]).await;
+    let mut texts = Vec::new();
+    for i in 0..10 {
+        texts.push(cluster.on(i, async || laravel::sms::fake()).await);
+    }
+    let results = cluster
+        .race(10, |_| {
+            Box::pin(async { PhoneAuth::send_code(TAYLOR).await })
+        })
+        .await;
+    let (passed, refused) = refusals(results);
+    assert_eq!(passed, 1, "{refused:?}");
+    let sent: Vec<_> = texts.iter().flat_map(|texts| texts.sent()).collect();
+    assert_eq!(sent.len(), 1);
+    let code: String = sent[0]
+        .text()
+        .chars()
+        .filter(char::is_ascii_digit)
+        .take(6)
+        .collect();
+
+    let results = cluster
+        .race(10, |_| {
+            let code = code.clone();
+            Box::pin(async move { PhoneAuth::verify(TAYLOR, &code).await })
+        })
+        .await;
+    let (passed, refused) = refusals(results);
+    assert_eq!(passed, 1, "{refused:?}");
+}
+
+#[cfg(feature = "twilio-verify")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn through_twilio_verify_ten_servers_ask_twilio_once_for_a_number() {
+    use laravel::http::client;
+
+    let cluster = servers_with(&[
+        ("PHONE_AUTH_DRIVER", "twilio-verify"),
+        ("TWILIO_VERIFY_SERVICE_SID", "VAtest"),
+        ("TWILIO_ACCOUNT_SID", "ACtest"),
+        ("TWILIO_AUTH_TOKEN", "auth-token"),
+    ])
+    .await;
+    let mut twilio = Vec::new();
+    for i in 0..10 {
+        twilio.push(
+            cluster
+                .on(i, async || {
+                    client::fake()
+                        .with("/Verifications", 201)
+                        .prevent_stray_requests()
+                })
+                .await,
+        );
+    }
+    let results = cluster
+        .race(10, |_| {
+            Box::pin(async { PhoneAuth::send_code(TAYLOR).await })
+        })
+        .await;
+    let (passed, refused) = refusals(results);
+    assert_eq!(passed, 1, "{refused:?}");
+    assert!(
+        refused
+            .iter()
+            .all(|error| matches!(error, Error::TooManySends { .. })),
+        "{refused:?}"
+    );
+    let asked: usize = twilio.iter().map(|twilio| twilio.sent().len()).sum();
+    assert_eq!(asked, 1, "the limits hold across servers before Twilio");
 }

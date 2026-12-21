@@ -3,8 +3,8 @@
 **This is the design from before the code, not the API as shipped.** The README and `docs/api.md`
 describe what's built, and they win wherever they differ. The sketch shows the whole public API of
 pass 1 on one screen, the concepts it has and the ones it leaves out, and why. Each heading says
-which step builds it: ✓ is built (step 1, the foundation), and *(step N)* is still to come
-(`pass1-queue.md`).
+which step built it (✓). All of pass 1 is built but the `aws-notify` driver, which comes after the
+first release.
 
 ## The whole package in one screen
 
@@ -267,8 +267,8 @@ sms.sent();                                                      // every number
 ```
 
 Under the fake, codes are ours whatever the driver, the limits, checks and events are real, and
-nothing reaches a provider. It panics in production. *(Step 7)* adds what the dogfood asks for, such
-as a `VerifiedPhone` for unit tests and a failing send.
+nothing reaches a provider. It panics in production. Built in step 7: `sms.fail_sends()`, and, with
+the `testing` feature, `testing::verified(phone)`, a `VerifiedPhone` for unit tests.
 
 ## Tokens: the `sanctum` feature ✓ (step 6)
 

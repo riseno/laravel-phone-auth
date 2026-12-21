@@ -1,6 +1,8 @@
 //! Helpers for the application's tests: [`fake`], which records codes instead of texting them,
-//! with its assertions.
+//! with its assertions, and, with the `testing` feature, [`verified`], a `VerifiedPhone` for unit
+//! tests.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use laravel::context::Context;
@@ -59,9 +61,32 @@ pub fn fake() -> PhoneAuthFake {
 #[derive(Clone, Default)]
 pub struct PhoneAuthFake {
     sent: Arc<Mutex<Vec<(Phone, String)>>>,
+    failing: Arc<AtomicBool>,
 }
 
 impl PhoneAuthFake {
+    /// Fail every send from now on, as a provider that's down would: `send_code` refuses with
+    /// `SendFailed` after the number checks and the limits, dispatches `SendRefused`, and records
+    /// nothing. For testing what the app shows when texts can't go out.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel_phone_auth::{PhoneAuth, PhoneAuthError, testing};
+    ///
+    /// let sms = testing::fake();
+    /// sms.fail_sends();
+    /// let refused = PhoneAuth::send_code("+447700900123").await.unwrap_err();
+    /// assert!(refused.is_send_failed());
+    /// # Ok(()) }
+    /// ```
+    pub fn fail_sends(&self) {
+        self.failing.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn fails(&self) -> bool {
+        self.failing.load(Ordering::Relaxed)
+    }
+
     /// The newest code sent to `phone` while the fake was on, to give back to
     /// `PhoneAuth::verify` as the person would.
     ///
@@ -163,6 +188,46 @@ impl PhoneAuthFake {
 
     fn records(&self) -> MutexGuard<'_, Vec<(Phone, String)>> {
         self.sent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A `VerifiedPhone` for `phone`, verified now, for unit tests of the code that signs a person in,
+/// without sending and checking a code first. Only with the `testing` feature, which belongs in
+/// `[dev-dependencies]` alone: outside tests, only `PhoneAuth::verify` makes a `VerifiedPhone`.
+///
+/// ```toml
+/// [dev-dependencies]
+/// laravel-phone-auth = { git = "https://github.com/riseno/laravel-phone-auth", features = ["testing"] }
+/// ```
+///
+/// ```
+/// use laravel_phone_auth::testing;
+///
+/// let verified = testing::verified("+447700900123");
+/// assert_eq!(verified.phone.country(), "GB");
+/// ```
+///
+/// # Panics
+///
+/// When `phone` isn't a number in international form, and in an application where `APP_ENV` is
+/// production.
+#[cfg(feature = "testing")]
+#[track_caller]
+#[must_use]
+pub fn verified(phone: &str) -> crate::VerifiedPhone {
+    let verified_at = match Context::current() {
+        Some(_) => {
+            assert!(
+                !laravel::config().app.env.is_production(),
+                "`laravel_phone_auth::testing::verified()` makes a VerifiedPhone without a code, so it refuses to run where APP_ENV is production",
+            );
+            laravel::now().timestamp()
+        }
+        None => laravel::time::Timestamp::now(),
+    };
+    crate::VerifiedPhone {
+        phone: number(phone),
+        verified_at,
     }
 }
 

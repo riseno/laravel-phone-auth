@@ -5,7 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
-Pass 1 is being built. For Laravel Rust 0.4 (`laravel-rust =0.4.0`).
+The first release, not yet published. For Laravel Rust 0.4 (`laravel-rust =0.4.0`).
 
 ### Added
 
@@ -14,10 +14,11 @@ Pass 1 is being built. For Laravel Rust 0.4 (`laravel-rust =0.4.0`).
 - Our own codes: six digits by default, kept as their HMAC-SHA256 under `APP_KEY`, newest only, ten minutes, five tries, compared in constant time, and race-free across servers.
 - Send limits per number (one a minute, 3 an hour, 6 a day), per IP address and per device (10 an hour), in the shared cache store.
 - A country allowlist, `PHONE_AUTH_COUNTRIES`, required in production.
-- The `log` driver, and the `aws-notify` feature, which says at boot that it's being built.
+- The `log` driver. `PHONE_AUTH_DRIVER=aws-notify` says at boot that it comes after the first release.
 - The `twilio-verify` driver: Twilio Verify makes, texts and checks the codes, after the package's number checks and limits, with Twilio's answers mapped to the package's refusals, `TwilioVerifyConfig` (an account's token or an API key), and boot refusing it in production without them.
 - `Error::CheckFailed` (503), for a check the provider didn't answer.
 - The per-country breaker: `PHONE_AUTH_BREAKER_MULTIPLE` times a country's hourly average, at least `PHONE_AUTH_BREAKER_MINIMUM`, then `CountryPaused` for the rest of the hour, with the `CountryPaused` and `CountryResumed` events, counted race-free in `phone_auth_stats`; `PhoneAuth::conversion()` and `phone-auth:conversion`.
 - The `sanctum` feature: `VerifiedPhone::create_token(&user, device)`, a laravel-sanctum `=0.4.1` token, one per device, with `.abilities(..)` and `.expires_in(..)`, under a lock shared by every server.
 - The `sms` driver: our own codes in the app's text (`PHONE_AUTH_SMS_MESSAGE`, with `{code}` and `{minutes}`), sent now through `laravel::sms` and `PHONE_AUTH_SMS_SENDER`'s sender, `SmsDriverConfig`, and boot refusing the `log` sender or an incomplete Telnyx sender in production.
 - `Error` with plain messages, JSON bodies and `PhoneAuthError` checks; the events `CodeSent`, `SendRefused`, `CodeVerified` and `VerificationFailed`; `testing::fake()`; `phone-auth:prune`, hourly.
+- Testing helpers: `fake.fail_sends()`, and the `testing` feature's `testing::verified(phone)`, a `VerifiedPhone` for unit tests.

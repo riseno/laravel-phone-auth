@@ -254,9 +254,10 @@ pub struct SentCode {
     pub expires_in: u64,
 }
 
-/// Proof that the person holds `phone`: their code checked out at `verified_at`. Only
-/// [`PhoneAuth::verify`] makes one, so a function that signs a person in can take a
-/// `&VerifiedPhone` and never be called with a number that was only typed in.
+/// Proof that the person holds `phone`: their code checked out at `verified_at`. Outside tests,
+/// only [`PhoneAuth::verify`] makes one (in tests, `testing::verified` with the `testing`
+/// feature), so a function that signs a person in can take a `&VerifiedPhone` and never be called
+/// with a number that was only typed in.
 ///
 /// ```no_run
 /// use laravel_phone_auth::{PhoneAuth, VerifiedPhone};

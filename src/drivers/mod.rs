@@ -19,8 +19,8 @@ pub use sms::SmsDriverConfig;
 #[cfg(feature = "twilio-verify")]
 pub use twilio_verify::TwilioVerifyConfig;
 
-/// Every driver `PHONE_AUTH_DRIVER` can name, built or not.
-const NAMES: [&str; 4] = ["log", "twilio-verify", "sms", "aws-notify"];
+/// Every driver `PHONE_AUTH_DRIVER` can name, whether this build has its feature or not.
+const NAMES: [&str; 3] = ["log", "twilio-verify", "sms"];
 
 /// The driver a send or a check goes through.
 pub(crate) enum Driver {
@@ -52,6 +52,10 @@ impl Driver {
             "twilio-verify" => Ok(Self::TwilioVerify),
             #[cfg(feature = "sms")]
             "sms" => Ok(Self::Sms),
+            "aws-notify" => Err(Error::config(
+                "PHONE_AUTH_DRIVER",
+                "is \"aws-notify\", which comes after laravel-phone-auth's first release: give \"twilio-verify\" or \"sms\"",
+            )),
             _ if NAMES.contains(&name) => Err(Error::config(
                 "PHONE_AUTH_DRIVER",
                 format!(
@@ -93,6 +97,7 @@ impl Driver {
             Self::Sms => {
                 return sms::deliver(phone, &codes::issue(phone, config).await?, config).await;
             }
+            Self::Fake(fake) if fake.fails() => return Ok(Err(Error::SendFailed)),
             Self::Fake(fake) => fake.record(phone, codes::issue(phone, config).await?),
         }
         Ok(Ok(()))
@@ -120,7 +125,7 @@ pub(crate) fn check(config: &Config) -> Result<(), Error> {
         #[cfg(feature = "log")]
         Driver::Log if config.app.env.is_production() => Err(Error::config(
             "PHONE_AUTH_DRIVER",
-            "is \"log\", which writes codes to the log, in production: give \"twilio-verify\", \"sms\" or \"aws-notify\"",
+            "is \"log\", which writes codes to the log, in production: give \"twilio-verify\" or \"sms\"",
         )),
         #[cfg(feature = "twilio-verify")]
         Driver::TwilioVerify if config.app.env.is_production() => twilio_verify::check(config),

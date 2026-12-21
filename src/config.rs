@@ -6,7 +6,7 @@ use crate::Error;
 ///
 /// | Variable | Default | What it sets |
 /// | --- | --- | --- |
-/// | `PHONE_AUTH_DRIVER` | `log` | Who sends the codes: `log`, `twilio-verify`, `sms` or `aws-notify` |
+/// | `PHONE_AUTH_DRIVER` | `log` | Who sends the codes: `log`, `twilio-verify` or `sms` |
 /// | `PHONE_AUTH_COUNTRIES` | every country, outside production | The countries codes may go to, as ISO 3166 codes such as `GB,US`, or `*` for every one |
 /// | `PHONE_AUTH_CODE_LENGTH` | `6` | Digits in a code the package makes, 6 to 10 |
 /// | `PHONE_AUTH_CODE_MINUTES` | `10` | How long a code works |
@@ -33,7 +33,7 @@ use crate::Error;
 #[derive(Clone, Debug, Section)]
 #[non_exhaustive]
 pub struct PhoneAuthConfig {
-    /// Who sends the codes: `log`, `twilio-verify`, `sms` or `aws-notify`, each behind the Cargo
+    /// Who sends the codes: `log`, `twilio-verify` or `sms`, each behind the Cargo
     /// feature of that name.
     #[env("PHONE_AUTH_DRIVER", default = "log")]
     pub driver: String,
