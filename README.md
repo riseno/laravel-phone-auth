@@ -1,2 +1,285 @@
 # laravel-phone-auth
+
 Sign in with a mobile number and a one-time SMS code for Laravel Rust apps, with fraud limits built in.
+
+- **Two calls.** `PhoneAuth::send_code(phone)` texts a code, and `PhoneAuth::verify(phone, code)` gives a `VerifiedPhone`. Finding the user and issuing their token stay yours.
+- **SMS pumping is expensive, so the limits come first.** Only mobiles, only the countries you list, and send limits per number, IP address and device, shared by every server.
+- **Safe on any number of servers.** Codes are kept as their HMAC, checked in constant time, and each try and spend is one statement the database runs alone.
+
+> **Pass 1 is being built.** This is the foundation: the `log` driver, our own codes, the limits, the events and the testing fake. Twilio Verify, Laravel's SMS (Telnyx), AWS Notify, the per-country breaker and the `sanctum` feature come next; their features exist and say so at boot. The crate isn't on crates.io yet.
+
+## Requirements
+
+Rust 1.99, Laravel Rust 0.4 (`laravel-rust =0.4.0`), and PostgreSQL, MySQL or SQLite.
+
+## Install
+
+```toml
+[dependencies]
+laravel-phone-auth = { git = "https://github.com/riseno/laravel-phone-auth" }
+```
+
+## At a glance
+
+```rust,no_run
+use laravel::http::{Json, StatusCode};
+use laravel::prelude::*;
+use laravel::validation::ValidRequest;
+use laravel_phone_auth::prelude::*;
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct SendCode {
+    #[validate(required, max_length(32))]
+    phone: String,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct SignIn {
+    #[validate(required, max_length(32))]
+    phone: String,
+    #[validate(required, max_length(16))]
+    code: String,
+}
+
+// POST /auth/code
+pub async fn send(request: ValidRequest<SendCode>) -> laravel::Result<(StatusCode, Json<SentCode>)> {
+    let sent = PhoneAuth::send_code(&request.phone).ip(request.request().ip()).await?;
+    Ok((StatusCode::ACCEPTED, Json(sent)))   // {"resend_after": 60, "expires_in": 600}
+}
+
+// POST /auth/token
+pub async fn token(Valid(input): Valid<SignIn>) -> laravel::Result<Json<serde_json::Value>> {
+    let verified = PhoneAuth::verify(&input.phone, &input.code).await?;   // 422 or 429 with a JSON body
+    // Find or create the user whose phone is verified.phone, and issue their token.
+    Ok(Json(serde_json::json!({ "phone": verified.phone })))
+}
+```
+
+## Contents
+
+- [Setting up](#setting-up)
+- [Sending a code](#sending-a-code)
+- [Checking the code](#checking-the-code)
+- [Issuing a token](#issuing-a-token)
+- [Phone numbers](#phone-numbers)
+- [Limits against SMS pumping](#limits-against-sms-pumping)
+- [Handling refusals](#handling-refusals)
+- [Events](#events)
+- [Drivers](#drivers)
+- [Testing your app](#testing-your-app)
+- [Security](#security)
+- [Limits](#limits)
+- [Testing the crate](#testing-the-crate)
+
+## Setting up
+
+Register the provider in `src/app.rs`, then run `laravel migrate` for its `phone_auth_codes` table:
+
+```rust,no_run
+use laravel::Application;
+use laravel_phone_auth::PhoneAuthServiceProvider;
+
+let app = Application::configure().with_providers(|providers| {
+    providers.add(PhoneAuthServiceProvider);
+});
+# let _ = app;
+```
+
+Then choose the driver and the countries in `.env`, and keep the cache where every server sees it:
+
+```ini
+PHONE_AUTH_DRIVER=log
+PHONE_AUTH_COUNTRIES=GB,IE,US,CA
+CACHE_STORE=database
+```
+
+Booting fails, naming the setting to fix, for a setting out of range or a driver this build doesn't have; and in production for the `log` driver, the `memory` cache store (each server would count alone), or an empty `PHONE_AUTH_COUNTRIES` (`*` allows every country). Every setting is in [docs/api.md](docs/api.md#settings).
+
+## Sending a code
+
+`send_code` checks the number, counts the send against its limits, makes and keeps the code, and has the driver text it. Give it the client's IP address and device, so their limits count too:
+
+```rust,no_run
+# use laravel::http::{Json, StatusCode};
+# use laravel::validation::ValidRequest;
+# use laravel_phone_auth::{PhoneAuth, SentCode};
+# #[laravel::input] #[validate(anyone)] pub struct SendCode { #[validate(required)] phone: String }
+pub async fn send(request: ValidRequest<SendCode>) -> laravel::Result<(StatusCode, Json<SentCode>)> {
+    let sent = PhoneAuth::send_code(&request.phone)
+        .ip(request.request().ip())
+        .device(request.request().header("x-device-id").unwrap_or_default())
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(sent)))
+}
+```
+
+`request.ip()` is the client's address once you [trust your load balancer](https://github.com/laravel/rust-framework/blob/0.x/docs/middleware.md#trusting-proxies). An empty device ID counts against no device. `SentCode` says when the number may have its next code and how long this one works, in seconds, for the app's countdown. The code itself is never returned, so a handler can't leak it.
+
+Call `send_code` and `verify` outside any database transaction of yours: a rollback would undo the sends and tries they count, so inside one they refuse with `InTransaction`.
+
+## Checking the code
+
+`verify` counts the try, compares the code, and spends it, so it passes once, on one server:
+
+```rust,no_run
+# use laravel_phone_auth::prelude::*;
+# async fn example(phone: &str, code: &str) -> laravel::Result<()> {
+let verified = PhoneAuth::verify(phone, code).await?;
+verified.phone.e164();       // "+447700900123"
+verified.phone.country();    // "GB"
+verified.verified_at;        // when the code checked out
+# Ok(()) }
+```
+
+Only the newest code sent to a number works, for `PHONE_AUTH_CODE_MINUTES` (10), and for `PHONE_AUTH_MAX_ATTEMPTS` tries (5); the right code on the last try still passes. Spaces and dashes between digits are fine. `VerifiedPhone` is made only by `verify`, so a function that signs a person in can take a `&VerifiedPhone` and never be called with a number that was only typed in.
+
+## Issuing a token
+
+The package stops at `VerifiedPhone`. Find or create the user by `verified.phone.e164()`, then issue their token with the crate you use.
+
+> *(step 6)* The `sanctum` feature will issue a [laravel-sanctum](https://crates.io/crates/laravel-sanctum) token, one per device: `verified.create_token(&user, &device_id).await?`. The token-free path stays the default.
+
+## Phone numbers
+
+`Phone::parse` takes a number in international form, with spaces, dashes, dots or brackets, and gives it in E.164 with its country. Mobile and country checks are `send_code`'s:
+
+```rust
+use laravel_phone_auth::Phone;
+
+let phone = Phone::parse("+44 7700 900123")?;
+assert_eq!(phone.e164(), "+447700900123");
+assert_eq!(phone.country(), "GB");
+assert!(phone.is_mobile());
+assert_eq!(phone.masked(), "+44********23");   // as Debug shows it
+# Ok::<(), laravel_phone_auth::Error>(())
+```
+
+Only mobiles get codes, and where mobiles and landlines can't be told apart, as in the US and Canada, those numbers too. Landlines, toll-free, premium-rate, personal, pager and VoIP numbers are `NotMobile`. A country is its ISO 3166 region, so `+44` numbers in Jersey (`JE`), Guernsey (`GG`) and the Isle of Man (`IM`) need those codes in `PHONE_AUTH_COUNTRIES` too.
+
+The examples use Ofcom's drama numbers, `+44 7700 900000` to `900999`, which no phone has; North America's `555-0100` to `555-0199` are the same. `phone.is_fictional()` says so, and in production `send_code` and `verify` refuse them as `InvalidNumber`.
+
+## Limits against SMS pumping
+
+Every send counts against these, in the cache store all servers share, and a send over one is `TooManySends { retry_after }`:
+
+| Who | Limit | Setting |
+| --- | --- | --- |
+| The number | one code each 60 seconds, 3 an hour, 6 a day | `PHONE_AUTH_RESEND_SECONDS`, `PHONE_AUTH_SENDS_PER_HOUR`, `PHONE_AUTH_SENDS_PER_DAY` |
+| The IP address (an IPv6 /64 is one) | 10 an hour | `PHONE_AUTH_IP_SENDS_PER_HOUR` |
+| The device | 10 an hour | `PHONE_AUTH_DEVICE_SENDS_PER_HOUR` |
+
+The client's limits are counted first, so a client over its own can't use up someone's number. The limits are Laravel's rate limiter, a token bucket: "3 an hour" is a burst of 3, then one more every 20 minutes. Before any limit, a number must be a mobile (`NotMobile`) in a listed country (`CountryNotAllowed`).
+
+> *(step 5)* A per-country breaker will pause sending to a country whose sends this hour pass a multiple of its usual, and count sends against verifications per country.
+
+## Handling refusals
+
+A refusal returned with `?` answers with its status, and a request that expects JSON gets the user's message, a code to match on, and the refusal's fields; a `429` sends its wait as `Retry-After` too:
+
+```json
+{ "message": "Too many codes requested. Try again in 42 seconds.", "error": "too_many_sends", "retry_after": 42 }
+```
+
+In code, `PhoneAuthError` (in the prelude) checks each one, and `Error::from_laravel` gets the variant back:
+
+```rust,no_run
+# use laravel_phone_auth::prelude::*;
+# async fn example(phone: &str, code: &str) -> laravel::Result<()> {
+match PhoneAuth::verify(phone, code).await {
+    Ok(verified) => { /* sign them in */ }
+    Err(error) if error.is_invalid_code() => { /* ask again */ }
+    Err(error) => return Err(error),
+}
+# Ok(()) }
+```
+
+`error.to_string()` is for you, and names what to do next; `error.message()` is for the user. Every refusal, its status and its message are in [docs/api.md](docs/api.md#errors).
+
+## Events
+
+| Event | When |
+| --- | --- |
+| `CodeSent` | A code went out: `phone`, `driver`, `ip`, `device` |
+| `SendRefused` | A send was refused before anything went out: the number, its country, or a limit |
+| `CodeVerified` | A code checked out |
+| `VerificationFailed` | A code was wrong, expired or out of tries |
+
+Listen as to any event; a listener's error is reported, not returned, so it never fails a sign-in. `Debug` masks the numbers, so logging an event logs no number:
+
+```rust,no_run
+use laravel::event::{Event, listener};
+use laravel_phone_auth::SendRefused;
+
+#[listener]
+pub async fn watch(event: Event<SendRefused>) -> laravel::Result<()> {
+    tracing::warn!(error = event.error.code(), ip = ?event.ip, phone = ?event.phone, "code refused");
+    Ok(())
+}
+```
+
+## Drivers
+
+| `PHONE_AUTH_DRIVER` | Feature | Codes |
+| --- | --- | --- |
+| `log` | `log`, on by default | Ours, written to the log at `info` with the number masked. Refused in production. |
+| `twilio-verify` *(step 2)* | `twilio-verify` | Twilio's, made and checked by Twilio Verify |
+| `sms` *(step 3)* | `sms` | Ours, through Laravel's `laravel::sms` (Telnyx) |
+| `aws-notify` *(step 4)* | `aws-notify` | Ours, through AWS End User Messaging Notify |
+
+## Testing your app
+
+`laravel_phone_auth::testing::fake()` records codes instead of texting them, whatever the driver, so a test reads the code back. The number checks, the limits, the code checks and the events are the real ones:
+
+```rust,no_run
+use laravel::testing::prelude::*;
+use serde_json::json;
+
+# async fn example(app: laravel::Application) {
+let sms = app.scope(async || laravel_phone_auth::testing::fake()).await;
+
+app.post("/auth/code").json(json!({ "phone": "+447700900123" })).await.assert_status(202);
+let code = sms.code_for("+447700900123");
+app.post("/auth/token")
+    .json(json!({ "phone": "+447700900123", "code": code }))
+    .await
+    .assert_ok();
+sms.assert_sent_to("+447700900123");
+# }
+```
+
+It also has `assert_not_sent_to`, `assert_nothing_sent` and `sent()`. It refuses to run in production.
+
+## Security
+
+- **What's kept.** One row per number that asked: the newest code's HMAC-SHA256 under `APP_KEY` (with the number, so no two numbers' digests match), its expiry and its tries. `phone-auth:prune` runs hourly and deletes expired rows, numbers and all. Codes keep working across an `APP_PREVIOUS_KEYS` rotation.
+- **What's logged.** Never a code or a full number, but the `log` driver's line, which shows the code with the number masked, and which production refuses. `Phone`'s `Debug` is masked.
+- **Codes.** Six digits by default (6 to 10), from the operating system's randomness, compared in constant time.
+- **Many servers.** A try is counted by one `UPDATE .. WHERE attempts < max`, and a code spent by one `DELETE`, so tries at once on several servers share the count and a code passes once. The send limits are compare-and-swaps in the shared cache.
+
+## Limits
+
+- **Someone who knows a number can use up its sends.** The per-number limits count requests for the number, whoever makes them; the client's own limits come first and slow this down.
+- **Carrier-grade NAT.** Many phones on a mobile network can share one IPv4 address, and so its 10 an hour; raise `PHONE_AUTH_IP_SENDS_PER_HOUR` if honest users trip it.
+- **Bursts.** The limits are token buckets, so within one hour a number can get its 3, then one more every 20 minutes.
+
+## Testing the crate
+
+`cargo test --features laravel/database-sqlite` runs everything on SQLite. To run on PostgreSQL or MySQL, start one and point `TEST_DATABASE_URL` at it; each test creates and drops its own database there:
+
+```sh
+docker run -d --name lpa-pg -e POSTGRES_PASSWORD=password -p 57006:5432 postgres:16
+TEST_DATABASE_URL=postgres://postgres:password@127.0.0.1:57006/phone_auth \
+  cargo test --all-features --features laravel/database-postgres --lib --tests
+
+docker run -d --name lpa-mysql -e MYSQL_ROOT_PASSWORD=password -p 34700:3306 mysql:8.4
+TEST_DATABASE_URL=mysql://root:password@127.0.0.1:34700/phone_auth \
+  cargo test --all-features --features laravel/database-mysql --lib --tests
+```
+
+`tests/distributed.rs` runs ten servers on one database at once.
+
+## License
+
+MIT. See the LICENSE file.

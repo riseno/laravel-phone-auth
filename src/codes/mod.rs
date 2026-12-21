@@ -1,0 +1,91 @@
+//! Our own codes, for the drivers that deliver a code rather than make one: one row a number in
+//! `phone_auth_codes`, holding the newest code's HMAC, when it expires and how many tries it had.
+//! Every step is one statement the database runs alone, so the count and the spending hold on any
+//! number of servers.
+
+pub(crate) mod crypto;
+
+use laravel::db::{self, col, values};
+use laravel::time::ToSpan;
+
+use crate::{Error, Phone, PhoneAuthConfig};
+
+/// Make a code for `phone`, replacing any it had, and give it back to deliver. Only its HMAC is
+/// kept.
+pub(crate) async fn issue(phone: &Phone, config: &PhoneAuthConfig) -> laravel::Result<String> {
+    let code = crypto::random_code(usize::try_from(config.code_length)?)?;
+    let now = laravel::now();
+    db::table("phone_auth_codes")
+        .upsert(
+            values! {
+                phone: phone.e164(),
+                code_hash: crypto::digest(phone, &code)?,
+                attempts: 0,
+                expires_at: now.checked_add(config.code_minutes.minutes())?.timestamp(),
+                created_at: now.timestamp(),
+            },
+            ["phone"],
+            ["code_hash", "attempts", "expires_at", "created_at"],
+        )
+        .await?;
+    Ok(code)
+}
+
+/// Check `code` against `phone`'s newest code, and spend it if it matches, so it passes once.
+///
+/// The try is counted first, by the one `UPDATE` that finds the code unexpired with tries left,
+/// so tries at once on several servers can't pass `PHONE_AUTH_MAX_ATTEMPTS` between them. The
+/// match is spent by the one `DELETE` that finds it still there.
+pub(crate) async fn check(
+    phone: &Phone,
+    code: &str,
+    config: &PhoneAuthConfig,
+) -> laravel::Result<Result<(), Error>> {
+    let now = laravel::now().timestamp();
+    let waiting = db::table("phone_auth_codes")
+        .filter(col("phone").eq(phone.e164()) & col("expires_at").gt(now));
+    let counted = waiting
+        .clone()
+        .filter(col("attempts").lt(config.max_attempts))
+        .increment("attempts", 1)
+        .await?;
+    if counted == 0 {
+        let used_up = waiting.exists().await?;
+        return Ok(Err(if used_up {
+            Error::TooManyAttempts
+        } else {
+            Error::ExpiredCode
+        }));
+    }
+    // Gone since the count: spent at once on another server, or replaced by a newer code.
+    let Some(code_hash) = waiting.value::<String>("code_hash").await? else {
+        return Ok(Err(Error::InvalidCode));
+    };
+    // People type a code from a text in groups, so spaces and dashes between digits are fine.
+    let code: String = code
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    if !crypto::matches(phone, &code, &code_hash)? {
+        return Ok(Err(Error::InvalidCode));
+    }
+    // By `phone`, as the count is: on MySQL, finding the row by its primary key instead would
+    // lock the two indexes in the other order, and deadlock with a count at once.
+    let spent = db::table("phone_auth_codes")
+        .filter(col("phone").eq(phone.e164()) & col("code_hash").eq(&code_hash))
+        .delete()
+        .await?;
+    Ok(if spent == 1 {
+        Ok(())
+    } else {
+        Err(Error::InvalidCode)
+    })
+}
+
+/// Delete the codes that expired, with the numbers they were for, and say how many.
+pub(crate) async fn prune() -> laravel::Result<u64> {
+    db::table("phone_auth_codes")
+        .filter(col("expires_at").le(laravel::now().timestamp()))
+        .delete()
+        .await
+}

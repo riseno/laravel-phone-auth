@@ -1,0 +1,51 @@
+[package]
+name = "laravel-phone-auth"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Sign in with a mobile number and a one-time SMS code for Laravel Rust: send and verify through Twilio Verify, AWS Notify, Laravel's SMS or the log, with number checks, a country allowlist and throttles that hold on any number of servers."
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/riseno/laravel-phone-auth"
+homepage = "https://packages.atomesh.io/packages/laravel-phone-auth"
+keywords = ["laravel", "sms", "otp", "authentication", "phone"]
+categories = ["web-programming", "authentication"]
+exclude = [".env", "*.sqlite*"]
+publish = false
+
+[package.metadata.docs.rs]
+# The code store needs a database driver to build.
+features = ["log", "twilio-verify", "sms", "aws-notify", "laravel/database-sqlite"]
+
+# One feature for each driver, named as `PHONE_AUTH_DRIVER` names it.
+[features]
+default = ["log"]
+# Writes our own codes to the log, for development. Booting refuses it in production.
+log = []
+# Twilio Verify, which makes and checks the codes itself (step 2, being built).
+twilio-verify = []
+# Laravel's own `laravel::sms` (Telnyx), with our own codes (step 3, being built).
+sms = []
+# AWS End User Messaging Notify, with our own codes (step 4, being built).
+aws-notify = []
+
+[dependencies]
+laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false, features = ["database"] }
+# The application's container from the current context (`context::Internals`), so the testing
+# fake is the application's own, which the `laravel` crate keeps to its own crates.
+laravel-core = { package = "laravel-rust-core", version = "=0.4.0", default-features = false }
+# Parsing and the number's type and country, from libphonenumber's metadata: Apache-2.0.
+phonenumber = "0.3"
+# The rest are already in laravel-rust's dependency tree.
+getrandom = "0.4"
+hex = "0.4"
+hmac = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+tracing = "0.1"
+
+[dev-dependencies]
+laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false, features = ["database-sqlite"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

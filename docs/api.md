@@ -1,0 +1,176 @@
+# API reference
+
+Every public item of `laravel-phone-auth`, its settings, refusals, events, drivers, table and
+command. The [README](../README.md) shows each task; this is the reference. Items marked *(step N)*
+are being built in pass 1 and aren't in the crate yet.
+
+- [Setup](#setup)
+- [Settings](#settings)
+- [PhoneAuth](#phoneauth)
+- [Phone](#phone)
+- [Errors](#errors)
+- [Events](#events)
+- [Drivers](#drivers)
+- [Testing](#testing)
+- [Database and commands](#database-and-commands)
+- [Features](#features)
+
+## Setup
+
+| Item | What it does |
+| --- | --- |
+| `PhoneAuthServiceProvider` | `providers.add(PhoneAuthServiceProvider)`: registers the migration, the refusals' JSON rendering, the testing fake's slot and `phone-auth:prune` (hourly), and runs the boot checks below |
+| `prelude` | `use laravel_phone_auth::prelude::*;`: `PhoneAuth`, `Phone`, `SentCode`, `VerifiedPhone`, `Error`, `PhoneAuthError`, `PhoneAuthServiceProvider` |
+
+Boot fails, naming the setting, when:
+
+| Check | Where |
+| --- | --- |
+| A setting below is out of its range | always |
+| `PHONE_AUTH_COUNTRIES` has a code that isn't an ISO 3166 region, or `*` beside codes | always |
+| `PHONE_AUTH_DRIVER` is unknown, or its feature is off in this build | always |
+| `PHONE_AUTH_DRIVER` is `log` | production |
+| The default cache store is `memory` | production |
+| `PHONE_AUTH_COUNTRIES` is empty | production |
+
+## Settings
+
+`PhoneAuthConfig`, read from the environment, or set in `with_config` with
+`config.section_mut::<PhoneAuthConfig>()`.
+
+| Variable | Field | Default | Range | What it sets |
+| --- | --- | --- | --- | --- |
+| `PHONE_AUTH_DRIVER` | `driver` | `log` | a built driver | Who sends the codes |
+| `PHONE_AUTH_COUNTRIES` | `countries` | empty: every country outside production | ISO 3166 codes, comma-separated, or `*` | Where codes may go |
+| `PHONE_AUTH_CODE_LENGTH` | `code_length` | `6` | 6 to 10 | Digits in our own codes |
+| `PHONE_AUTH_CODE_MINUTES` | `code_minutes` | `10` | 1 to 60 | How long a code works |
+| `PHONE_AUTH_MAX_ATTEMPTS` | `max_attempts` | `5` | 1 to 10 | Tries a code allows, the right one included |
+| `PHONE_AUTH_RESEND_SECONDS` | `resend_seconds` | `60` | 1 to 3600 | Seconds between codes to one number |
+| `PHONE_AUTH_SENDS_PER_HOUR` | `sends_per_hour` | `3` | 1 to 100 | Codes to one number an hour |
+| `PHONE_AUTH_SENDS_PER_DAY` | `sends_per_day` | `6` | 1 to 1000 | Codes to one number a day |
+| `PHONE_AUTH_IP_SENDS_PER_HOUR` | `ip_sends_per_hour` | `10` | 1 to 100000 | Codes an hour from one IPv4 address or IPv6 /64 |
+| `PHONE_AUTH_DEVICE_SENDS_PER_HOUR` | `device_sends_per_hour` | `10` | 1 to 100000 | Codes an hour from one device ID |
+
+The limits are Laravel's rate limiter (`laravel::rate_limit`), token buckets in the default cache
+store: a limit of n a span allows a burst of n, then one more each span / n. Their keys are
+`phone-auth:device:{id}`, `phone-auth:ip:{address or /64}` and
+`phone-auth:number:{e164}:{resend,hour,day}`, which the rate limiter stores hashed.
+
+## PhoneAuth
+
+| Call | Returns | Refusals |
+| --- | --- | --- |
+| `PhoneAuth::send_code(phone: impl AsRef<str>)` | `PendingCode`; awaited, `laravel::Result<SentCode>` | `InvalidNumber`, `NotMobile`, `CountryNotAllowed`, `TooManySends`, `CountryPaused` *(step 5)*, `SendFailed`, `InTransaction`, `Config` |
+| `.ip(ip: IpAddr)` | `PendingCode` | counts `PHONE_AUTH_IP_SENDS_PER_HOUR` |
+| `.device(id: impl Into<String>)` | `PendingCode` | counts `PHONE_AUTH_DEVICE_SENDS_PER_HOUR`; empty counts against no device |
+| `PhoneAuth::verify(phone: impl AsRef<str>, code: impl AsRef<str>)` | `laravel::Result<VerifiedPhone>` | `InvalidNumber`, `NotMobile`, `CountryNotAllowed`, `InvalidCode`, `ExpiredCode`, `TooManyAttempts`, `InTransaction`, `Config` |
+
+`send_code`, in order: refuses inside a transaction; checks the number (and, in production, refuses
+a fictional one); counts the device's, the IP's, then the number's resend, hour and day limits;
+makes the code and keeps its HMAC (replacing the number's last); has the driver send it; dispatches
+`CodeSent`, or `SendRefused` for a refusal before sending.
+
+`verify`, in order: refuses inside a transaction; checks the number as `send_code` does; counts the
+try on the number's unexpired code with tries left; compares the HMAC in constant time; spends a
+match; dispatches `CodeVerified` or `VerificationFailed`. Spaces and dashes in the code are
+ignored.
+
+| Type | Fields |
+| --- | --- |
+| `SentCode` | `resend_after: u64`, seconds until the number's limits allow its next code; `expires_in: u64`, seconds the code works. `Serialize`s as `{"resend_after", "expires_in"}`. |
+| `VerifiedPhone` | `phone: Phone`; `verified_at: Timestamp`. Only `verify` makes one. |
+| `VerifiedPhone::create_token(&user, device)` *(step 6)* | With `sanctum`: deletes the user's tokens named `device`, then creates one, with `.expires_in(..)` and `.abilities(..)` |
+
+## Phone
+
+| Item | Gives |
+| --- | --- |
+| `Phone::parse(input: &str)` | `Result<Phone, Error>`: `+`, country code and number, with spaces, dashes, dots or brackets, at most 32 characters, a real number (or a drama number), else `InvalidNumber` |
+| `phone.e164()` | `&str`, such as `"+447700900123"`; also `Display`, `AsRef<str>`, `Serialize` |
+| `phone.country()` | `&str`, the ISO 3166 region, such as `"GB"`, `"JE"`; `"001"` for no country |
+| `phone.is_mobile()` | `Mobile`, or `FixedLineOrMobile` (US, Canada) in libphonenumber's metadata |
+| `phone.is_fictional()` | Ofcom's `+44 7700 900000`–`900999` or North America's `555-0100`–`555-0199` |
+| `phone.masked()` | `"+44********23"`: the country code and last two digits; also `Debug` |
+| `Deserialize` | from an E.164 string, through `parse` |
+
+## Errors
+
+`Error` is `#[non_exhaustive]`, returned inside a `laravel::Error`. `error.code()` is the JSON
+`error`, `error.message()` the user's text, `Display` the developer's, naming what to do next.
+`Error::from_laravel(&error)` gets it back; `PhoneAuthError` adds `is_<code>()` to `laravel::Error`.
+
+| Variant | Status | `message()` | JSON fields |
+| --- | --- | --- | --- |
+| `InvalidNumber` | 422 | Enter your phone number with its country code. | |
+| `NotMobile` | 422 | Enter a mobile number. | |
+| `CountryNotAllowed { country }` | 422 | We can't send codes to numbers in that country. | `country` |
+| `TooManySends { retry_after }` | 429 | Too many codes requested. Try again in 42 seconds. (minutes past 90 seconds) | `retry_after`, and the `Retry-After` header |
+| `CountryPaused { country }` *(step 5)* | 503 | We can't send codes to that country right now. Try again later. | `country` |
+| `SendFailed` | 503 | We couldn't send the code. Try again in a minute. | |
+| `InvalidCode` | 422 | That code isn't right. Try again. | |
+| `ExpiredCode` | 422 | That code has expired. Request a new one. | |
+| `TooManyAttempts` | 429 | Too many wrong tries. Request a new code. | |
+| `InTransaction` | 500 | Sign-in by phone isn't set up right yet. | |
+| `Config { setting, message }` | 500 | Sign-in by phone isn't set up right yet. | |
+
+A request that expects JSON gets `{"message", "error", ..fields}`. The 500s are left to the
+framework, which reports them and answers its own 500. The developer's message of every refusal
+goes to the log at `debug`.
+
+## Events
+
+Each is `#[non_exhaustive]`, `Clone` and `Debug` (numbers masked), dispatched after its change; a
+listener's error is reported, not returned.
+
+| Event | Fields | When |
+| --- | --- | --- |
+| `CodeSent` | `phone: Phone`, `driver: &'static str` (`"fake"` under the fake), `ip: Option<IpAddr>`, `device: Option<String>` | A code went out |
+| `SendRefused` | `phone: Option<Phone>` (`None` for `InvalidNumber`), `error: Error`, `ip`, `device` | A send was refused before anything went out |
+| `CodeVerified` | `phone: Phone` | A code checked out |
+| `VerificationFailed` | `phone: Phone`, `error: Error` | A code was refused |
+| `CountryPaused`, `CountryResumed` *(step 5)* | `country`, `sent`, `baseline` | The breaker tripped or reset |
+
+## Drivers
+
+| `PHONE_AUTH_DRIVER` | Feature | Codes | Settings |
+| --- | --- | --- | --- |
+| `log` | `log` (default) | ours, logged at `info`: `Sign-in code 123456 (PHONE_AUTH_DRIVER=log)` with `phone` masked and `minutes` | none; refused in production |
+| `twilio-verify` *(step 2)* | `twilio-verify` | Twilio's | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID` |
+| `sms` *(step 3)* | `sms` | ours, through `laravel::sms` | `PHONE_AUTH_SMS_MESSAGE`, `PHONE_AUTH_SMS_SENDER`; refuses `SMS_SENDER=log` in production |
+| `aws-notify` *(step 4)* | `aws-notify` | ours, through AWS End User Messaging Notify | through laravel-aws |
+
+## Testing
+
+| Item | What it does |
+| --- | --- |
+| `testing::fake()` | `PhoneAuthFake`: from now on the application records codes instead of sending them, whatever the driver; panics outside an application with the provider, and in production |
+| `fake.code_for(phone)` | The newest code sent to `phone`; panics if none |
+| `fake.assert_sent_to(phone)`, `fake.assert_not_sent_to(phone)` | A code was, or wasn't, sent to `phone` |
+| `fake.assert_nothing_sent()` | No code was sent |
+| `fake.sent()` | `Vec<Phone>`, oldest first, once per code |
+
+## Database and commands
+
+| Table | Columns |
+| --- | --- |
+| `phone_auth_codes` | `id`; `phone` varchar(16) unique; `code_hash` varchar(64), the HMAC-SHA256 hex; `attempts` integer, default 0; `expires_at` timestamp, indexed; `created_at` timestamp |
+
+Migration `0001_01_05_000101_create_phone_auth_codes_table`. *(Step 5)* adds `phone_auth_stats` in
+a migration of its own.
+
+| Command | Schedule | What it does |
+| --- | --- | --- |
+| `phone-auth:prune` | hourly | Deletes expired codes, with their numbers |
+
+## Features
+
+| Feature | Default | What it adds |
+| --- | --- | --- |
+| `log` | yes | The `log` driver |
+| `twilio-verify` | no | *(step 2)* The `twilio-verify` driver |
+| `sms` | no | *(step 3)* The `sms` driver |
+| `aws-notify` | no | *(step 4)* The `aws-notify` driver, with laravel-aws |
+| `sanctum` | no | *(step 6)* `VerifiedPhone::create_token`, with laravel-sanctum `=0.4.1` |
+
+Models and the code store need a database driver: build with one of `laravel/database-sqlite`,
+`laravel/database-postgres` or `laravel/database-mysql`, as an app does.

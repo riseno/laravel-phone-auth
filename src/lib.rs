@@ -1,0 +1,26 @@
+#![doc = include_str!("../README.md")]
+
+mod auth;
+mod codes;
+mod config;
+mod console;
+mod drivers;
+mod error;
+mod events;
+mod phones;
+mod service_provider;
+pub mod testing;
+
+pub use auth::{PendingCode, PhoneAuth, SentCode, VerifiedPhone};
+pub use config::PhoneAuthConfig;
+pub use error::{Error, PhoneAuthError};
+pub use events::{CodeSent, CodeVerified, SendRefused, VerificationFailed};
+pub use phones::Phone;
+pub use service_provider::PhoneAuthServiceProvider;
+
+/// What most code needs: `use laravel_phone_auth::prelude::*;`.
+pub mod prelude {
+    pub use crate::{
+        Error, Phone, PhoneAuth, PhoneAuthError, PhoneAuthServiceProvider, SentCode, VerifiedPhone,
+    };
+}
