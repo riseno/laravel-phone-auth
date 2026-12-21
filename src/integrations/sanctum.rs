@@ -47,6 +47,7 @@ impl VerifiedPhone {
             device: device.into(),
             abilities: vec!["*".to_owned()],
             expires_in: None,
+            attributes: None,
         }
     }
 }
@@ -73,6 +74,7 @@ pub struct PendingDeviceToken<'a, U> {
     device: String,
     abilities: Vec<String>,
     expires_in: Option<Span>,
+    attributes: Option<db::Values>,
 }
 
 impl<U> PendingDeviceToken<'_, U> {
@@ -107,6 +109,25 @@ impl<U> PendingDeviceToken<'_, U> {
         self.expires_in = Some(span);
         self
     }
+
+    /// Columns the app added to `personal_access_tokens`, such as the device's name and model,
+    /// stored in the token's own insert, as laravel-sanctum's `attributes` does. Sanctum's columns
+    /// keep the values Sanctum gives them, so `name` stays the device ID.
+    ///
+    /// ```no_run
+    /// use laravel::db;
+    ///
+    /// # async fn example<U: laravel_sanctum::HasApiTokens + Sync>(verified: laravel_phone_auth::VerifiedPhone, user: U) -> laravel::Result<()> {
+    /// verified
+    ///     .create_token(&user, "8c2f7a1e")
+    ///     .attributes(db::values! { device_name: "Taylor's iPhone", device_model: "iPhone16,2" })
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn attributes(mut self, attributes: db::Values) -> Self {
+        self.attributes = Some(attributes);
+        self
+    }
 }
 
 impl<U: HasApiTokens + Sync> PendingDeviceToken<'_, U> {
@@ -126,14 +147,18 @@ impl<U: HasApiTokens + Sync> PendingDeviceToken<'_, U> {
                     .filter(PersonalAccessToken::name.eq(self.device.as_str()))
                     .delete()
                     .await?;
-                self.user
+                let token = self
+                    .user
                     .create_token(self.device.as_str())
                     .abilities(self.abilities.iter().map(String::as_str))
                     .expires_at(
                         self.expires_in
                             .map(|span| laravel::now().timestamp().plus(span)),
-                    )
-                    .await
+                    );
+                match &self.attributes {
+                    Some(attributes) => token.attributes(attributes.clone()).await,
+                    None => token.await,
+                }
             })
             .await
     }

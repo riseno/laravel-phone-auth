@@ -6,7 +6,7 @@ Sign in with a mobile number and a one-time SMS code for Laravel Rust apps, with
 - **SMS pumping is expensive, so the limits come first.** Only mobiles, only the countries you list, and send limits per number, IP address and device, shared by every server.
 - **Safe on any number of servers.** Codes are kept as their HMAC, checked in constant time, and each try and spend is one statement the database runs alone.
 
-> The crate isn't on crates.io yet. An AWS End User Messaging Notify driver, `aws-notify`, comes after the first release.
+> An AWS End User Messaging Notify driver, `aws-notify`, comes in a later release.
 
 ## Requirements
 
@@ -16,8 +16,10 @@ Rust 1.99, Laravel Rust 0.4 (`laravel-rust =0.4.0`), and PostgreSQL, MySQL or SQ
 
 ```toml
 [dependencies]
-laravel-phone-auth = { git = "https://github.com/riseno/laravel-phone-auth" }
+laravel-phone-auth = "0.1"
 ```
+
+The `log` driver is on by default. Add the features you use, such as `features = ["twilio-verify", "sanctum"]`.
 
 ## At a glance
 
@@ -189,7 +191,7 @@ let token = verified
 Ok(Json(json!({ "token": token.plain_text_token })))
 ```
 
-It deletes the user's tokens named by that device ID, then creates one, so signing in again on a device revokes its last token and leaves the others. Sign-ins at once take turns through a lock in the cache store, on any number of servers, so the device keeps one token; call it outside a database transaction for that to hold. `.abilities([..])` narrows what the token may do (default `["*"]`). The user model needs `impl HasApiTokens for User {}` and an `i64` key, as laravel-sanctum's `HasApiTokens` does: a new app's `User` has `pub id: u64`, so change it to `pub id: i64` in `src/models/user.rs`. Sign-out, device lists and idle expiry are laravel-sanctum's and yours.
+It deletes the user's tokens named by that device ID, then creates one, so signing in again on a device revokes its last token and leaves the others. Sign-ins at once take turns through a lock in the cache store, on any number of servers, so the device keeps one token; call it outside a database transaction for that to hold. `.abilities([..])` narrows what the token may do (default `["*"]`), and `.attributes(db::values! { device_name: .., device_model: .. })` fills columns your app added to `personal_access_tokens` in the same insert (Sanctum's own columns keep its values). The user model needs `impl HasApiTokens for User {}` and an `i64` key, as laravel-sanctum's `HasApiTokens` does: a new app's `User` has `pub id: u64`, so change it to `pub id: i64` in `src/models/user.rs`. Sign-out, device lists and idle expiry are laravel-sanctum's and yours.
 
 ## Phone numbers
 
@@ -400,11 +402,11 @@ async fn the_code_from_the_text_signs_in(app: Application) {
 
 It also has `assert_not_sent_to`, `assert_nothing_sent` and `sent()`, and `sms.fail_sends()` makes every send from then on fail as `SendFailed`, as a provider that's down would. It refuses to run in production.
 
-To unit-test the code that signs a person in without sending a code, turn on the `testing` feature in `[dev-dependencies]` only, and make a `VerifiedPhone` with `testing::verified`. Give it the same `git`, and `rev` or `tag` if you pinned one, as in `[dependencies]`: Cargo refuses one crate from two sources.
+To unit-test the code that signs a person in without sending a code, turn on the `testing` feature in `[dev-dependencies]` only, and make a `VerifiedPhone` with `testing::verified`.
 
 ```toml
 [dev-dependencies]
-laravel-phone-auth = { git = "https://github.com/riseno/laravel-phone-auth", features = ["testing"] }
+laravel-phone-auth = { version = "0.1", features = ["testing"] }
 ```
 
 ```rust,ignore

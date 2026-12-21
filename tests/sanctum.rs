@@ -1,11 +1,13 @@
 //! The `sanctum` feature: one laravel-sanctum token per device for a verified number's user, its
-//! expiry and abilities, and one token left when a device signs in on ten servers at once.
+//! expiry, abilities and the app's own columns, and one token left when a device signs in on ten
+//! servers at once.
 
 #![cfg(feature = "sanctum")]
 
 mod common;
 
 use common::{JORDAN, TAYLOR, application, cluster_with};
+use laravel::db;
 use laravel::foundation::ApplicationBuilder;
 use laravel::model::model;
 use laravel::time::{Dates, Timestamp, ToSpan};
@@ -21,6 +23,16 @@ pub struct User {
 }
 
 impl HasApiTokens for User {}
+
+/// The token table with the columns an app added, as the app's own model reads them.
+#[model(table = "personal_access_tokens")]
+pub struct DeviceToken {
+    pub id: i64,
+    pub device_name: Option<String>,
+    pub device_model: Option<String>,
+    pub created_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
+}
 
 /// An instance on `url` with laravel-sanctum's provider, for its `personal_access_tokens` table.
 fn sanctum(url: &str) -> ApplicationBuilder {
@@ -98,6 +110,47 @@ async fn a_token_has_every_ability_and_no_expiry_unless_given() {
             assert_eq!(narrow.access_token.ability_list(), ["lists:read"]);
             let now: Timestamp = "2026-12-21T09:00:00Z".parse().unwrap();
             assert_eq!(narrow.access_token.expires_at, Some(now.plus(180.days())));
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_token_stores_the_apps_own_columns() {
+    let cluster = cluster_with(1, |url, _| sanctum(url)).await;
+    cluster
+        .on(0, async || {
+            db::default_connection()
+                .unwrap()
+                .schema()
+                .alter("personal_access_tokens", |table| {
+                    table.string("device_name").nullable();
+                    table.string("device_model").nullable();
+                })
+                .await
+                .unwrap();
+            let (verified, taylor) = sign_in(TAYLOR).await;
+            let token = verified
+                .create_token(&taylor, "phone")
+                .attributes(db::values! {
+                    device_name: "Taylor's iPhone",
+                    device_model: "iPhone16,2",
+                    name: "tablet",
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                token.access_token.name, "phone",
+                "the device ID stays the name"
+            );
+            let device = token
+                .access_token
+                .find_as::<DeviceToken>()
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(device.device_name.as_deref(), Some("Taylor's iPhone"));
+            assert_eq!(device.device_model.as_deref(), Some("iPhone16,2"));
+            assert!(works(&token.plain_text_token).await);
         })
         .await;
 }

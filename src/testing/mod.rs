@@ -196,11 +196,10 @@ impl PhoneAuthFake {
 /// A `VerifiedPhone` for `phone`, verified now, for unit tests of the code that signs a person in,
 /// without sending and checking a code first. Only with the `testing` feature, which belongs in
 /// `[dev-dependencies]` alone: outside tests, only `PhoneAuth::verify` makes a `VerifiedPhone`.
-/// Give it the same `git`, and `rev` or `tag` if you pinned one, as in `[dependencies]`.
 ///
 /// ```toml
 /// [dev-dependencies]
-/// laravel-phone-auth = { git = "https://github.com/riseno/laravel-phone-auth", features = ["testing"] }
+/// laravel-phone-auth = { version = "0.1", features = ["testing"] }
 /// ```
 ///
 /// ```

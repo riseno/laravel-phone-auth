@@ -5,6 +5,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+### Added
+
+- `PendingDeviceToken::attributes(values)`, with the `sanctum` feature: columns the app added to `personal_access_tokens`, such as the device's name and model, stored in the token's own insert, through laravel-sanctum's `PendingToken::attributes`.
+
+### Fixed
+
+- The README's install section names the crates.io release, `laravel-phone-auth = "0.1"`, not the git repository.
+
 ## 0.1.0
 
 Released on 2026-12-21, for Laravel Rust 0.4 (`laravel-rust =0.4.0`).

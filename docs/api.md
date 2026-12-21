@@ -2,7 +2,7 @@
 
 Every public item of `laravel-phone-auth`, its settings, refusals, events, drivers, table and
 command. The [README](../README.md) shows each task; this is the reference. An `aws-notify`
-driver, through AWS End User Messaging Notify, comes after the first release; until then
+driver, through AWS End User Messaging Notify, comes in a later release; until then
 `PHONE_AUTH_DRIVER=aws-notify` doesn't boot and says so.
 
 - [Setup](#setup)
@@ -96,6 +96,7 @@ spends the code instead.
 | `VerifiedPhone::create_token<U: HasApiTokens + Sync>(&self, user: &U, device: impl Into<String>)` | With `sanctum`: `PendingDeviceToken`; awaited, `laravel::Result<laravel_sanctum::NewAccessToken>`. Under a lock in the cache store on `phone-auth:token:{morph}:{key}` (held up to 10 seconds, waited for up to 5, then a `423` `LockTimeout`), deletes the user's tokens named `device`, then creates one |
 | `.abilities(abilities: impl IntoIterator<Item = impl Into<String>>)` | `PendingDeviceToken`; default `["*"]` |
 | `.expires_in(span: Span)` | `PendingDeviceToken`; `expires_at` is now plus `span`; default `None`, never |
+| `.attributes(attributes: db::Values)` | `PendingDeviceToken`; columns the app added to `personal_access_tokens`, in the token's insert, through laravel-sanctum's `PendingToken::attributes`; Sanctum's columns keep its values; default none |
 
 ## Phone
 
