@@ -4,7 +4,7 @@ use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 use laravel::http::{IntoResponse, Json, header};
 
-use crate::{Error, PhoneAuthConfig, console, drivers, testing};
+use crate::{BreakerConfig, Error, PhoneAuthConfig, console, drivers, testing};
 
 laravel::db::migrations!(pub(crate) fn migrations = "database/migrations");
 
@@ -56,6 +56,7 @@ impl ServiceProvider for PhoneAuthServiceProvider {
         let config = app.config();
         let phone_auth = config.section::<PhoneAuthConfig>();
         phone_auth.check()?;
+        config.section::<BreakerConfig>().check()?;
         drivers::check(config)?;
         if config.app.env.is_production() {
             production_ready(config, phone_auth)?;

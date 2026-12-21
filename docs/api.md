@@ -13,6 +13,7 @@ are being built in pass 1 and aren't in the crate yet.
 - [Drivers](#drivers)
 - [Testing](#testing)
 - [Database and commands](#database-and-commands)
+- [The breaker](#the-breaker)
 - [Features](#features)
 
 ## Setup
@@ -29,6 +30,7 @@ Boot fails, naming the setting, when:
 | A setting below is out of its range | always |
 | `PHONE_AUTH_COUNTRIES` has a code that isn't an ISO 3166 region, or `*` beside codes | always |
 | `PHONE_AUTH_DRIVER` is unknown, or its feature is off in this build | always |
+| `PHONE_AUTH_BREAKER_MULTIPLE` or `PHONE_AUTH_BREAKER_MINIMUM` is out of its range | always |
 | `PHONE_AUTH_DRIVER` is `log` | production |
 | `PHONE_AUTH_DRIVER` is `twilio-verify` without `TWILIO_VERIFY_SERVICE_SID`, and `TWILIO_ACCOUNT_SID` with `TWILIO_AUTH_TOKEN` or `TWILIO_API_KEY` with `TWILIO_API_SECRET` | production |
 | `PHONE_AUTH_DRIVER` is `sms` and `PHONE_AUTH_SMS_MESSAGE` has no `{code}`, or the sender isn't defined | always |
@@ -63,20 +65,21 @@ store: a limit of n a span allows a burst of n, then one more each span / n. The
 
 | Call | Returns | Refusals |
 | --- | --- | --- |
-| `PhoneAuth::send_code(phone: impl AsRef<str>)` | `PendingCode`; awaited, `laravel::Result<SentCode>` | `InvalidNumber`, `NotMobile`, `CountryNotAllowed`, `TooManySends`, `CountryPaused` *(step 5)*, `SendFailed`, `InTransaction`, `Config` |
+| `PhoneAuth::send_code(phone: impl AsRef<str>)` | `PendingCode`; awaited, `laravel::Result<SentCode>` | `InvalidNumber`, `NotMobile`, `CountryNotAllowed`, `TooManySends`, `CountryPaused`, `SendFailed`, `InTransaction`, `Config` |
 | `.ip(ip: IpAddr)` | `PendingCode` | counts `PHONE_AUTH_IP_SENDS_PER_HOUR` |
 | `.device(id: impl Into<String>)` | `PendingCode` | counts `PHONE_AUTH_DEVICE_SENDS_PER_HOUR`; empty counts against no device |
 | `PhoneAuth::verify(phone: impl AsRef<str>, code: impl AsRef<str>)` | `laravel::Result<VerifiedPhone>` | `InvalidNumber`, `NotMobile`, `CountryNotAllowed`, `InvalidCode`, `ExpiredCode`, `TooManyAttempts`, `CheckFailed`, `InTransaction`, `Config` |
 
 `send_code`, in order: refuses inside a transaction; checks the number (and, in production, refuses
 a fictional one); counts the device's, the IP's, then the number's resend, hour and day limits;
-makes the code and keeps its HMAC (replacing the number's last); has the driver send it; dispatches
-`CodeSent`, or `SendRefused` for a refusal, the driver's included. With `twilio-verify`, Twilio
-makes and texts the code instead.
+counts the send against its country's breaker; makes the code and keeps its HMAC (replacing the number's last); has the driver send it; dispatches
+`CodeSent`, or `SendRefused` for a refusal, the driver's included (a send the driver couldn't make
+is taken off the breaker's count). With `twilio-verify`, Twilio makes and texts the code instead.
 
 `verify`, in order: refuses inside a transaction; checks the number as `send_code` does; counts the
 try on the number's unexpired code with tries left; compares the HMAC in constant time; spends a
-match; dispatches `CodeVerified` or `VerificationFailed`. Spaces and dashes in the code are
+match; counts the verification for the breaker's conversion; dispatches `CodeVerified` or
+`VerificationFailed`. Spaces and dashes in the code are
 ignored. With `twilio-verify`, Twilio counts, compares and spends the code instead.
 
 | Type | Fields |
@@ -111,7 +114,7 @@ ignored. With `twilio-verify`, Twilio counts, compares and spends the code inste
 | `NotMobile` | 422 | Enter a mobile number. | |
 | `CountryNotAllowed { country }` | 422 | We can't send codes to numbers in that country. | `country` |
 | `TooManySends { retry_after }` | 429 | Too many codes requested. Try again in 42 seconds. (minutes past 90 seconds) | `retry_after`, and the `Retry-After` header |
-| `CountryPaused { country }` *(step 5)* | 503 | We can't send codes to that country right now. Try again later. | `country` |
+| `CountryPaused { country }` | 503 | We can't send codes to that country right now. Try again later. | `country` |
 | `SendFailed` | 503 | We couldn't send the code. Try again in a minute. | |
 | `CheckFailed` | 503 | We couldn't check the code. Try again in a minute. | |
 | `InvalidCode` | 422 | That code isn't right. Try again. | |
@@ -135,7 +138,8 @@ listener's error is reported, not returned.
 | `SendRefused` | `phone: Option<Phone>` (`None` for `InvalidNumber`), `error: Error`, `ip`, `device` | A send was refused, by the package or the provider, and nothing went out |
 | `CodeVerified` | `phone: Phone` | A code checked out |
 | `VerificationFailed` | `phone: Phone`, `error: Error` | A code was refused |
-| `CountryPaused`, `CountryResumed` *(step 5)* | `country`, `sent`, `baseline` | The breaker tripped or reset |
+| `CountryPaused` | `country: String`, `sent: u64` (the hour's most), `baseline: f64` (sends an hour) | The breaker paused the country for the rest of the hour, once |
+| `CountryResumed` | `country: String` | The first send to the country after an hour it paused |
 
 ## Drivers
 
@@ -215,12 +219,39 @@ check. The code's row stays, and the next send replaces it.
 | --- | --- |
 | `phone_auth_codes` | `id`; `phone` varchar(16) unique; `code_hash` varchar(64), the HMAC-SHA256 hex; `attempts` integer, default 0; `expires_at` timestamp, indexed; `created_at` timestamp |
 
-Migration `0001_01_05_000101_create_phone_auth_codes_table`. *(Step 5)* adds `phone_auth_stats` in
-a migration of its own.
+| `phone_auth_stats` | `id`; `country` varchar(3); `hour` timestamp, the hour's start in UTC; `sent` and `verified` bigint, default 0; `paused` boolean, default false; unique (`country`, `hour`) |
+
+Migrations `0001_01_05_000101_create_phone_auth_codes_table` and
+`0001_01_05_000102_create_phone_auth_stats_table`. The stats are a row a country an hour, never
+pruned (they hold no number).
 
 | Command | Schedule | What it does |
 | --- | --- | --- |
 | `phone-auth:prune` | hourly | Deletes expired codes, with their numbers |
+| `phone-auth:conversion [--days 7]` | | Prints each country's codes sent, verified, and verified %, most sent first |
+
+## The breaker
+
+`BreakerConfig`, read from the environment, or set with `config.section_mut::<BreakerConfig>()`.
+
+| Variable | Field | Default | Range | What it sets |
+| --- | --- | --- | --- | --- |
+| `PHONE_AUTH_BREAKER_MULTIPLE` | `multiple` | `5` | 2 to 100 | Times its hourly average a country may get in an hour |
+| `PHONE_AUTH_BREAKER_MINIMUM` | `minimum` | `20` | 1 to 1,000,000 | Codes a country may always get in an hour |
+
+A country's most this hour is `max(ceil(multiple × average), minimum)`. The average is the sends of
+its unpaused hours in the 7 days before this hour, over the hours since the first of them. A send
+is counted by `UPDATE .. SET sent = sent + 1 WHERE country AND hour AND NOT paused AND sent < most`;
+when that changes no row, `UPDATE .. SET paused = true WHERE .. AND NOT paused` pauses the country,
+and the one send that changed it dispatches `CountryPaused`. The first send of an hour makes its
+row (`insert_or_ignore`), and the one that made it dispatches `CountryResumed` if the country's last
+hour before was paused.
+
+| Call | Returns |
+| --- | --- |
+| `PhoneAuth::conversion()` | `PendingConversion`; awaited, `laravel::Result<Vec<Conversion>>`, most sent first, over the last 7 days and this hour |
+| `.since(span: Span)` | `PendingConversion`, counting from `span` before this hour |
+| `Conversion` | `country: String`, `sent: u64`, `verified: u64`; `Serialize` |
 
 ## Features
 

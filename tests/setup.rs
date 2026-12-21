@@ -37,6 +37,11 @@ async fn boot_names_the_setting_to_fix() {
     )
     .await;
     refused(
+        &[("PHONE_AUTH_BREAKER_MULTIPLE", "1")],
+        "PHONE_AUTH_BREAKER_MULTIPLE is 1: give a number of times the average from 2 to 100",
+    )
+    .await;
+    refused(
         &[("PHONE_AUTH_DRIVER", "pigeon")],
         "PHONE_AUTH_DRIVER is \"pigeon\": give one of [\"log\", \"twilio-verify\", \"sms\", \"aws-notify\"]",
     )

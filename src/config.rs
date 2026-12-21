@@ -129,12 +129,7 @@ impl PhoneAuthConfig {
                 "codes",
             ),
         ] {
-            if !(least..=most).contains(&value) {
-                return Err(Error::config(
-                    setting,
-                    format!("is {value}: give a number of {unit} from {least} to {most}"),
-                ));
-            }
+            within(setting, value, least, most, unit)?;
         }
         let every = self.countries.iter().any(|country| country.trim() == "*");
         if every && self.countries.len() > 1 {
@@ -155,6 +150,23 @@ impl PhoneAuthConfig {
         }
         Ok(())
     }
+}
+
+/// The error for a `setting` whose `value` isn't from `least` to `most` of `unit`.
+pub(crate) fn within(
+    setting: &str,
+    value: i64,
+    least: i64,
+    most: i64,
+    unit: &str,
+) -> Result<(), Error> {
+    if (least..=most).contains(&value) {
+        return Ok(());
+    }
+    Err(Error::config(
+        setting,
+        format!("is {value}: give a number of {unit} from {least} to {most}"),
+    ))
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ use laravel::db;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::breaker;
 use crate::drivers::Driver;
 use crate::events::{self, CodeSent, CodeVerified, SendRefused, VerificationFailed};
 use crate::{Error, Phone, PhoneAuthConfig};
@@ -36,7 +37,8 @@ impl PhoneAuth {
     /// address and device, as a request has them, so their limits count too.
     ///
     /// It fails with `InvalidNumber`, `NotMobile` or `CountryNotAllowed` for a number codes can't
-    /// go to, `TooManySends` past a limit, `SendFailed` when the driver couldn't send, and
+    /// go to, `TooManySends` past a limit, `CountryPaused` while the breaker holds the number's
+    /// country, `SendFailed` when the driver couldn't send, and
     /// `InTransaction` inside a database transaction. A refusal, the provider's included,
     /// dispatches `SendRefused`, and a code sent `CodeSent`.
     ///
@@ -109,6 +111,10 @@ impl PhoneAuth {
             let driver = Driver::current(&config)?;
             match driver.check(&phone, &code, &config).await? {
                 Ok(()) => {
+                    // The code is spent: a failed count mustn't fail the sign-in too.
+                    if let Err(uncounted) = breaker::verified(&phone).await {
+                        laravel::report(uncounted);
+                    }
                     events::dispatch(CodeVerified {
                         phone: phone.clone(),
                     })
@@ -185,7 +191,13 @@ impl PendingCode {
         {
             return self.refuse(Some(phone), error).await;
         }
+        if let Err(error) = breaker::count(&phone).await? {
+            return self.refuse(Some(phone), error).await;
+        }
         if let Err(error) = driver.send(&phone, &config).await? {
+            if let Err(uncounted) = breaker::give_back(&phone).await {
+                laravel::report(uncounted);
+            }
             return self.refuse(Some(phone), error).await;
         }
         let resend_after = throttle::resend_after(&phone, &config).await?;

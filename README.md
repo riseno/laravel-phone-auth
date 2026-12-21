@@ -6,7 +6,7 @@ Sign in with a mobile number and a one-time SMS code for Laravel Rust apps, with
 - **SMS pumping is expensive, so the limits come first.** Only mobiles, only the countries you list, and send limits per number, IP address and device, shared by every server.
 - **Safe on any number of servers.** Codes are kept as their HMAC, checked in constant time, and each try and spend is one statement the database runs alone.
 
-> **Pass 1 is being built.** Built so far: the `log`, `twilio-verify` and `sms` drivers, our own codes, the limits, the events, the testing fake and the `sanctum` feature. The per-country breaker comes next, and AWS Notify after the first release; their features exist and say so at boot. The crate isn't on crates.io yet.
+> **Pass 1 is being built.** Built so far: the `log`, `twilio-verify` and `sms` drivers, our own codes, the limits, the per-country breaker, the events, the testing fake and the `sanctum` feature. AWS Notify comes after the first release; its feature exists and says so at boot. The crate isn't on crates.io yet.
 
 ## Requirements
 
@@ -184,7 +184,22 @@ Every send counts against these, in the cache store all servers share, and a sen
 
 The client's limits are counted first, so a client over its own can't use up someone's number. The limits are Laravel's rate limiter, a token bucket: "3 an hour" is a burst of 3, then one more every 20 minutes. Before any limit, a number must be a mobile (`NotMobile`) in a listed country (`CountryNotAllowed`).
 
-> *(step 5)* A per-country breaker will pause sending to a country whose sends this hour pass a multiple of its usual, and count sends against verifications per country.
+### The per-country breaker
+
+After the limits, each send counts against its country's hour. Once a country's sends this hour reach `PHONE_AUTH_BREAKER_MULTIPLE` (5) times its hourly average over the last 7 days, and at least `PHONE_AUTH_BREAKER_MINIMUM` (20), sending there pauses for the rest of the hour: `CountryPaused` (503), with the `CountryPaused` event for your alerts, and `CountryResumed` on the first send after. Codes already sent still check out. The count and the check are one `UPDATE`, so every server stops at the same count.
+
+The average counts from the country's first hour of sends in the week, so a new app isn't held to empty hours, and leaves paused hours out, so an attack can't raise it. That means honest demand above the minimum stays at the minimum until you raise it: set `PHONE_AUTH_BREAKER_MINIMUM` above your busiest honest hour before a launch.
+
+`phone-auth:conversion` (or `PhoneAuth::conversion().await?`) shows each country's codes sent against codes verified over the last 7 days (`--days` for more). Pumping shows as sends nobody verifies:
+
+```text
+┌─────────┬──────┬──────────┬────────────┐
+│ Country ┆ Sent ┆ Verified ┆ Verified % │
+╞═════════╪══════╪══════════╪════════════╡
+│ GB      ┆ 412  ┆ 371      ┆ 90         │
+│ LV      ┆ 160  ┆ 2        ┆ 1          │
+└─────────┴──────┴──────────┴────────────┘
+```
 
 ## Handling refusals
 
@@ -299,7 +314,7 @@ It also has `assert_not_sent_to`, `assert_nothing_sent` and `sent()`. It refuses
 
 ## Security
 
-- **What's kept.** One row per number that asked: the newest code's HMAC-SHA256 under `APP_KEY` (with the number, so no two numbers' digests match), its expiry and its tries. `phone-auth:prune` runs hourly and deletes expired rows, numbers and all. Codes keep working across an `APP_PREVIOUS_KEYS` rotation. With `twilio-verify` nothing is kept: Twilio holds its codes.
+- **What's kept.** One row per number that asked: the newest code's HMAC-SHA256 under `APP_KEY` (with the number, so no two numbers' digests match), its expiry and its tries. `phone-auth:prune` runs hourly and deletes expired rows, numbers and all. Codes keep working across an `APP_PREVIOUS_KEYS` rotation. With `twilio-verify` nothing is kept: Twilio holds its codes. The breaker keeps counts a country an hour in `phone_auth_stats`, and no numbers.
 - **What's logged.** Never a code or a full number, but the `log` driver's line, which shows the code with the number masked, and which production refuses. A provider's refusal (Twilio's, or Telnyx's through `sms`) is logged by HTTP status and error code only, as their messages can hold the number. `Phone`'s `Debug` is masked.
 - **Codes.** Six digits by default (6 to 10), from the operating system's randomness, compared in constant time.
 - **Many servers.** A try is counted by one `UPDATE .. WHERE attempts < max`, and a code spent by one `DELETE`, so tries at once on several servers share the count and a code passes once. The send limits are compare-and-swaps in the shared cache.

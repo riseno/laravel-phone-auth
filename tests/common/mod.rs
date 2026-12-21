@@ -172,6 +172,8 @@ pub fn application(url: &str) -> ApplicationBuilder {
             ("DB_MAX_CONNECTIONS", "4"),
             ("APP_KEY", APP_KEY),
             ("CACHE_STORE", "database"),
+            // Out of the way of the tests that aren't the breaker's.
+            ("PHONE_AUTH_BREAKER_MINIMUM", "1000000"),
         ])
         .with_migrations(migrations())
         .with_providers(|providers| {

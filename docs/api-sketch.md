@@ -39,8 +39,7 @@ phone.is_fictional();                                             // Ofcom's dra
 // Refusals, with a JSON body for API clients: {"message": .., "error": "too_many_sends", "retry_after": 42}
 Err(error) if error.is_invalid_code() => ..                       // PhoneAuthError checks, one per variant
 
-// Events: CodeSent, SendRefused, CodeVerified, VerificationFailed
-// (step 5) CountryPaused, CountryResumed
+// Events: CodeSent, SendRefused, CodeVerified, VerificationFailed, CountryPaused, CountryResumed
 
 // Tests
 let sms = laravel_phone_auth::testing::fake();                     // never in production
@@ -59,7 +58,7 @@ sms.assert_sent_to("+447700900123");  sms.assert_nothing_sent();
 | `VerifiedPhone` | Proof that the person holds the number: only `verify` makes one; with `sanctum`, it issues the device's token |
 | `Phone` | A checked number in E.164, its country and whether it's a mobile |
 | `Error`, `PhoneAuthError` | Why a number, a send or a code was refused, with a plain message and a JSON body |
-| Events | `CodeSent`, `SendRefused`, `CodeVerified`, `VerificationFailed` (and the breaker's, step 5) |
+| Events | `CodeSent`, `SendRefused`, `CodeVerified`, `VerificationFailed` and the breaker's `CountryPaused`, `CountryResumed` |
 | Drivers | Who delivers the text, chosen by `PHONE_AUTH_DRIVER`, one Cargo feature each |
 | `PhoneAuthConfig` | The settings, from `PHONE_AUTH_*` |
 | `testing::fake()` | Records codes instead of texting them, for the app's tests |
@@ -134,7 +133,8 @@ pub async fn send(request: ValidRequest<SendCode>) -> laravel::Result<(StatusCod
 3. counts the send against the device's and the IP's hourly limits, then the number's resend, hour
    and day limits, in that order: `TooManySends { retry_after }`. A refused send takes nothing from
    the limits after the one that refused it;
-4. *(step 5)* checks the country's breaker: `CountryPaused { country }`;
+4. ✓ (step 5) counts the send against the country's breaker: `CountryPaused { country }`; a send
+   the driver couldn't make is taken off the count;
 5. sends: our own code (drawn from the OS's randomness, kept as its HMAC under `APP_KEY`, newest
    only, `PHONE_AUTH_CODE_MINUTES`, `PHONE_AUTH_MAX_ATTEMPTS` tries) through `log`, `sms` or
    `aws-notify`; or Twilio's, which Twilio makes and checks. A provider failure is `SendFailed`;
@@ -197,7 +197,7 @@ number in production as `InvalidNumber`.
 | `NotMobile` | 422 | Enter a mobile number. | |
 | `CountryNotAllowed` | 422 | We can't send codes to numbers in that country. | `country` |
 | `TooManySends` | 429 | Too many codes requested. Try again in 42 seconds. | `retry_after` |
-| `CountryPaused` *(step 5)* | 503 | We can't send codes to that country right now. Try again later. | `country` |
+| `CountryPaused` | 503 | We can't send codes to that country right now. Try again later. | `country` |
 | `SendFailed` | 503 | We couldn't send the code. Try again in a minute. | |
 | `CheckFailed` ✓ (step 2) | 503 | We couldn't check the code. Try again in a minute. | |
 | `InvalidCode` | 422 | That code isn't right. Try again. | |
@@ -220,7 +220,8 @@ listener never fails a sign-in. `Debug` masks the number.
 | `SendRefused` | `phone` (none for `InvalidNumber`), `error`, `ip`, `device` |
 | `CodeVerified` | `phone` |
 | `VerificationFailed` | `phone`, `error` |
-| `CountryPaused`, `CountryResumed` *(step 5)* | `country`, `sent`, `baseline` |
+| `CountryPaused` ✓ (step 5) | `country`, `sent`, `baseline` |
+| `CountryResumed` ✓ (step 5) | `country` |
 
 ## Drivers
 
@@ -235,7 +236,7 @@ Every driver keeps the number and code out of the log and out of error messages 
 are logged by status and error code only), and the HTTP calls carry the number in the body, never
 the URL.
 
-## The breaker and conversion *(step 5)*
+## The breaker and conversion ✓ (step 5)
 
 ```rust,ignore
 // PHONE_AUTH_BREAKER_MULTIPLE=5  PHONE_AUTH_BREAKER_MINIMUM=20
@@ -247,6 +248,11 @@ When a country's sends this hour pass `PHONE_AUTH_BREAKER_MULTIPLE` times its ho
 the last 7 days, and at least `PHONE_AUTH_BREAKER_MINIMUM`, sending there pauses for the rest of the
 hour (`CountryPaused`, an event for the app's Sentry alert). `phone-auth:conversion` prints sent
 against verified per country: pumping shows as sends without verifications.
+
+Built as: the average counts from the country's first hour in the window and leaves paused hours
+out (no ratchet by an attacker, at the price of honest demand above the minimum staying at the
+minimum); the count and the check are one gated `UPDATE`; `CountryResumed { country }` goes with
+the first send after a paused hour; a send the driver couldn't make is given back.
 
 ## Testing ✓
 

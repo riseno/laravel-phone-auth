@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 mod auth;
+mod breaker;
 mod codes;
 mod config;
 mod console;
@@ -13,6 +14,7 @@ mod service_provider;
 pub mod testing;
 
 pub use auth::{PendingCode, PhoneAuth, SentCode, VerifiedPhone};
+pub use breaker::{BreakerConfig, Conversion, CountryPaused, CountryResumed, PendingConversion};
 pub use config::PhoneAuthConfig;
 #[cfg(feature = "sms")]
 pub use drivers::SmsDriverConfig;
