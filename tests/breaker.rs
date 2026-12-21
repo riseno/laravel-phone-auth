@@ -28,9 +28,11 @@ fn breaker(url: &str, multiple: &str, minimum: &str) -> ApplicationBuilder {
     ])
 }
 
+/// The refusal for `country` at the start of an hour, as these tests send: an hour to wait.
 fn paused(country: &str) -> Error {
     Error::CountryPaused {
         country: country.to_owned(),
+        retry_after: 3_600,
     }
 }
 
@@ -184,7 +186,14 @@ async fn a_paused_country_still_texts_numbers_that_verified_before() {
             PhoneAuth::verify(number(0), sms.code_for(&number(0)))
                 .await
                 .unwrap();
-            assert_eq!(refusal(PhoneAuth::send_code(number(4)).await), paused("GB"));
+            assert_eq!(
+                refusal(PhoneAuth::send_code(number(4)).await),
+                Error::CountryPaused {
+                    country: "GB".to_owned(),
+                    retry_after: 55 * 60
+                },
+                "the rest of the hour"
+            );
             events.assert_not_dispatched::<CountryPaused>();
 
             let gb = db::table("phone_auth_stats").filter(col("country").eq("GB"));
@@ -201,6 +210,18 @@ async fn a_paused_country_still_texts_numbers_that_verified_before() {
             );
         })
         .await;
+    cluster.apps[1]
+        .post("/api/auth/code")
+        .json(json!({ "phone": number(5) }))
+        .await
+        .assert_status(503)
+        .assert_header("retry-after", "3300")
+        .assert_json(json!({
+            "message": "We can't send codes to that country right now. Try again in 55 minutes.",
+            "error": "country_paused",
+            "country": "GB",
+            "retry_after": 3_300,
+        }));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -33,10 +33,12 @@ pub(crate) async fn issue(phone: &Phone, config: &PhoneAuthConfig) -> laravel::R
 
 /// Check `code` against `phone`'s newest code, and spend it if it matches, so it passes once.
 ///
-/// The try is counted before the compare, by the one `UPDATE` that finds that code unexpired
-/// with tries left, so tries at once on several servers can't pass `PHONE_AUTH_MAX_ATTEMPTS`
-/// between them, and a try is only ever compared with the code it counted against, not a newer
-/// one sent meanwhile. The match is spent by the one `DELETE` that finds it still there.
+/// The code is read, then compared, then a match is spent by the one `DELETE`, and a miss
+/// counted by the one `UPDATE`, that finds that code unexpired with tries left. So tries at once
+/// on several servers can't pass `PHONE_AUTH_MAX_ATTEMPTS` between them, and a try is only ever
+/// compared with the code it's spent or counted on, not a newer one sent meanwhile. A try that
+/// finds no such row lost a race, and answers as the code now stands, whatever was typed: the
+/// losers of a race for the right code hear what a used code gets.
 pub(crate) async fn check(
     phone: &Phone,
     code: &str,
@@ -48,34 +50,31 @@ pub(crate) async fn check(
     let Some(code_hash) = waiting.clone().value::<String>("code_hash").await? else {
         return Ok(Err(Error::ExpiredCode));
     };
-    let this = waiting.filter(col("code_hash").eq(&code_hash));
-    let counted = this
+    // By `phone`, as every statement here is: on MySQL, finding the row by its primary key
+    // instead would lock the two indexes in the other order, and deadlock with a try at once.
+    let this = waiting
         .clone()
-        .filter(col("attempts").lt(config.max_attempts))
-        .increment("attempts", 1)
-        .await?;
-    if counted == 0 {
-        // Out of tries, or since it was read spent on another server or replaced by a newer code.
-        return Ok(Err(if this.exists().await? {
-            Error::TooManyAttempts
-        } else {
-            Error::InvalidCode
-        }));
-    }
-    if !crypto::matches(phone, &typed(code), &code_hash)? {
-        return Ok(Err(Error::InvalidCode));
-    }
-    // By `phone`, as the count is: on MySQL, finding the row by its primary key instead would
-    // lock the two indexes in the other order, and deadlock with a count at once.
-    let spent = db::table("phone_auth_codes")
-        .filter(col("phone").eq(phone.e164()) & col("code_hash").eq(&code_hash))
-        .delete()
-        .await?;
-    Ok(if spent == 1 {
-        Ok(())
+        .filter(col("code_hash").eq(&code_hash) & col("attempts").lt(config.max_attempts));
+    let right = crypto::matches(phone, &typed(code), &code_hash)?;
+    let changed = if right {
+        this.delete().await?
     } else {
-        Err(Error::InvalidCode)
-    })
+        this.increment("attempts", 1).await?
+    };
+    if changed == 1 {
+        return Ok(if right {
+            Ok(())
+        } else {
+            Err(Error::InvalidCode)
+        });
+    }
+    Ok(Err(match waiting.value::<String>("code_hash").await? {
+        // Spent on another server.
+        None => Error::ExpiredCode,
+        Some(newest) if newest == code_hash => Error::TooManyAttempts,
+        // Replaced by a newer code.
+        Some(_) => Error::InvalidCode,
+    }))
 }
 
 /// `code` as the person typed it, without the spaces and dashes people put between the digits

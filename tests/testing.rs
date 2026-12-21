@@ -1,5 +1,5 @@
 //! The helpers for an app's own tests: a fake whose sends fail, and, with the `testing` feature,
-//! a `VerifiedPhone` without a code.
+//! a `VerifiedPhone` without a code and each event's `fake` for testing a listener.
 
 mod common;
 
@@ -47,6 +47,45 @@ async fn a_verified_phone_for_unit_tests_uses_the_applications_clock() {
     cluster.travel_to("2026-12-21T09:00:00Z");
     let verified = cluster.on(0, async || testing::verified(TAYLOR)).await;
     assert_eq!(verified.verified_at.to_string(), "2026-12-21T09:00:00Z");
+}
+
+#[cfg(feature = "testing")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listener_is_tested_with_its_events_fake() {
+    use laravel::event::Event;
+    use laravel_phone_auth::{CodeVerified, CountryPaused, CountryResumed, VerificationFailed};
+
+    async fn audit(event: Event<CodeSent>) -> laravel::Result<()> {
+        assert_eq!(format!("{:?}", event.phone), "+44********23");
+        assert_eq!(event.driver, "fake");
+        assert_eq!(
+            (event.ip, event.device.as_deref()),
+            (None, Some("iphone-1"))
+        );
+        Ok(())
+    }
+    let cluster = cluster(1).await;
+    let mut sent = CodeSent::fake(TAYLOR);
+    sent.device = Some("iphone-1".to_owned());
+    cluster.app().listener(audit, sent).await.unwrap();
+
+    let refused = SendRefused::fake(TAYLOR, Error::SendFailed);
+    assert_eq!(
+        (refused.phone.unwrap().e164(), refused.error),
+        (TAYLOR, Error::SendFailed)
+    );
+    assert_eq!(CodeVerified::fake(TAYLOR).phone.e164(), TAYLOR);
+    let failed = VerificationFailed::fake(TAYLOR, Error::InvalidCode);
+    assert_eq!(
+        (failed.phone.e164(), failed.error),
+        (TAYLOR, Error::InvalidCode)
+    );
+    let paused = CountryPaused::fake("GB");
+    assert_eq!(
+        (paused.country.as_str(), paused.sent, paused.baseline),
+        ("GB", 20, 0.0)
+    );
+    assert_eq!(CountryResumed::fake("GB").country, "GB");
 }
 
 #[cfg(all(feature = "testing", feature = "twilio-verify"))]

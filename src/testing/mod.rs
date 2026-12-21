@@ -21,22 +21,24 @@ pub(crate) struct Fakes(Mutex<Option<PhoneAuthFake>>);
 /// checks and the events are the real ones.
 ///
 /// Every request and scope in the application shares the fake, but other applications don't. A
-/// second `fake()` starts a new record.
+/// second `fake()` starts a new record. A `#[laravel::test]` that takes an `Application` runs
+/// inside it, so it calls `fake()` as it is:
 ///
-/// ```no_run
+/// ```rust,ignore
 /// use laravel::testing::prelude::*;
-/// use serde_json::json;
+/// use laravel_phone_auth::testing;
 ///
-/// # async fn example(app: laravel::Application) {
-/// let sms = app.scope(async || laravel_phone_auth::testing::fake()).await;
+/// #[laravel::test]
+/// async fn the_code_from_the_text_signs_in(app: Application) {
+///     let sms = testing::fake();
 ///
-/// app.post("/auth/code").json(json!({ "phone": "+447700900123" })).await.assert_status(202);
-/// let code = sms.code_for("+447700900123");
-/// app.post("/auth/token")
-///     .json(json!({ "phone": "+447700900123", "code": code }))
-///     .await
-///     .assert_ok();
-/// # }
+///     app.post("/auth/code").json(json!({ "phone": "+447700900123" })).await.assert_accepted();
+///     let code = sms.code_for("+447700900123");
+///     app.post("/auth/token")
+///         .json(json!({ "phone": "+447700900123", "code": code }))
+///         .await
+///         .assert_ok();
+/// }
 /// ```
 ///
 /// # Panics
@@ -194,6 +196,7 @@ impl PhoneAuthFake {
 /// A `VerifiedPhone` for `phone`, verified now, for unit tests of the code that signs a person in,
 /// without sending and checking a code first. Only with the `testing` feature, which belongs in
 /// `[dev-dependencies]` alone: outside tests, only `PhoneAuth::verify` makes a `VerifiedPhone`.
+/// Give it the same `git`, and `rev` or `tag` if you pinned one, as in `[dependencies]`.
 ///
 /// ```toml
 /// [dev-dependencies]
@@ -228,6 +231,117 @@ pub fn verified(phone: &str) -> crate::VerifiedPhone {
     crate::VerifiedPhone {
         phone: number(phone),
         verified_at,
+    }
+}
+
+// Each event's `fake`, for an app's tests of its listeners.
+#[cfg(feature = "testing")]
+mod events {
+    use super::number;
+    use crate::{
+        CodeSent, CodeVerified, CountryPaused, CountryResumed, Error, SendRefused,
+        VerificationFailed,
+    };
+
+    impl CodeSent {
+        /// A code sent to `phone` by the `"fake"` driver, with no IP address or device, to test
+        /// a listener with `app.listener(..)`. Only with the `testing` feature, as each event's
+        /// `fake` is. The fields are public to change after:
+        ///
+        /// ```
+        /// use laravel_phone_auth::{CodeSent, Error, SendRefused};
+        ///
+        /// let mut sent = CodeSent::fake("+447700900123");
+        /// sent.device = Some("iphone-1".to_owned());
+        /// let refused = SendRefused::fake("+447700900123", Error::SendFailed);
+        /// assert_eq!(refused.error.code(), "send_failed");
+        /// ```
+        ///
+        /// # Panics
+        ///
+        /// When `phone` isn't a number in international form.
+        #[track_caller]
+        #[must_use]
+        pub fn fake(phone: &str) -> Self {
+            Self {
+                phone: number(phone),
+                driver: "fake",
+                ip: None,
+                device: None,
+            }
+        }
+    }
+
+    impl SendRefused {
+        /// A send to `phone` refused with `error`, with no IP address or device.
+        ///
+        /// # Panics
+        ///
+        /// When `phone` isn't a number in international form.
+        #[track_caller]
+        #[must_use]
+        pub fn fake(phone: &str, error: Error) -> Self {
+            Self {
+                phone: Some(number(phone)),
+                error,
+                ip: None,
+                device: None,
+            }
+        }
+    }
+
+    impl CodeVerified {
+        /// A code for `phone` that checked out.
+        ///
+        /// # Panics
+        ///
+        /// When `phone` isn't a number in international form.
+        #[track_caller]
+        #[must_use]
+        pub fn fake(phone: &str) -> Self {
+            Self {
+                phone: number(phone),
+            }
+        }
+    }
+
+    impl VerificationFailed {
+        /// A code for `phone` refused with `error`.
+        ///
+        /// # Panics
+        ///
+        /// When `phone` isn't a number in international form.
+        #[track_caller]
+        #[must_use]
+        pub fn fake(phone: &str, error: Error) -> Self {
+            Self {
+                phone: number(phone),
+                error,
+            }
+        }
+    }
+
+    impl CountryPaused {
+        /// `country` paused at `PHONE_AUTH_BREAKER_MINIMUM`'s default 20 sends, against no
+        /// verified codes.
+        #[must_use]
+        pub fn fake(country: &str) -> Self {
+            Self {
+                country: country.to_owned(),
+                sent: 20,
+                baseline: 0.0,
+            }
+        }
+    }
+
+    impl CountryResumed {
+        /// `country` sending again.
+        #[must_use]
+        pub fn fake(country: &str) -> Self {
+            Self {
+                country: country.to_owned(),
+            }
+        }
     }
 }
 

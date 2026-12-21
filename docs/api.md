@@ -80,10 +80,14 @@ counts the send against its country's breaker (a number that verified before goe
 is taken off the breaker's count). With `twilio-verify`, Twilio makes and texts the code instead.
 
 `verify`, in order: refuses inside a transaction; checks the number as `send_code` does; reads the
-number's unexpired code and counts the try on that code while it has tries left; compares the HMAC
-in constant time; spends a match; counts the verification for the breaker and remembers the number
-(its keyed hash) in `phone_auth_numbers`; dispatches `CodeVerified` or `VerificationFailed`. Spaces and dashes in the code are
-ignored. With `twilio-verify`, Twilio counts, compares and spends the code instead.
+number's unexpired code; compares the HMAC in constant time; spends a match (`DELETE`), or counts a
+miss as a try (`UPDATE`), on that code while it has tries left; counts the verification for the
+breaker and remembers the number (its keyed hash) in `phone_auth_numbers`; dispatches
+`CodeVerified` or `VerificationFailed`. A try whose `DELETE` or `UPDATE` found no row lost a race,
+and answers as the code now stands, whatever was typed: `ExpiredCode` once it's spent, as a used
+code does, `TooManyAttempts` while it's out of tries, and `InvalidCode` once a newer one replaced
+it. Spaces and dashes in the code are ignored. With `twilio-verify`, Twilio counts, compares and
+spends the code instead.
 
 | Type | Fields |
 | --- | --- |
@@ -109,7 +113,8 @@ ignored. With `twilio-verify`, Twilio counts, compares and spends the code inste
 
 `Error` is `#[non_exhaustive]`, returned inside a `laravel::Error`. `error.code()` is the JSON
 `error`, `error.message()` the user's text, `Display` the developer's, naming what to do next.
-`Error::from_laravel(&error)` gets it back; `PhoneAuthError` adds `is_<code>()` to `laravel::Error`.
+`Error::from_laravel(&error)` gets it back; `PhoneAuthError` adds `is_<code>()` to `laravel::Error`
+and to `Error` itself, as `Phone::parse` returns it.
 
 | Variant | Status | `message()` | JSON fields |
 | --- | --- | --- | --- |
@@ -117,7 +122,7 @@ ignored. With `twilio-verify`, Twilio counts, compares and spends the code inste
 | `NotMobile` | 422 | Enter a mobile number. | |
 | `CountryNotAllowed { country }` | 422 | We can't send codes to numbers in that country. | `country` |
 | `TooManySends { retry_after }` | 429 | Too many codes requested. Try again in 42 seconds. (minutes past 90 seconds) | `retry_after`, and the `Retry-After` header |
-| `CountryPaused { country }` | 503 | We can't send codes to that country right now. Try again later. | `country` |
+| `CountryPaused { country, retry_after }` | 503 | We can't send codes to that country right now. Try again in 45 minutes. (minutes past 90 seconds) | `country`, `retry_after` (seconds to the hour's end), and the `Retry-After` header |
 | `SendFailed` | 503 | We couldn't send the code. Try again in a minute. | |
 | `CheckFailed` | 503 | We couldn't check the code. Try again in a minute. | |
 | `InvalidCode` | 422 | That code isn't right. Try again. | |
@@ -133,7 +138,8 @@ goes to the log at `debug`.
 ## Events
 
 Each is `#[non_exhaustive]`, `Clone` and `Debug` (numbers masked), dispatched after its change; a
-listener's error is reported, not returned.
+listener's error is reported, not returned. With the `testing` feature, each has a `fake` to test a
+listener with `app.listener(..)` (see [Testing](#testing)).
 
 | Event | Fields | When |
 | --- | --- | --- |
@@ -163,8 +169,9 @@ listener's error is reported, not returned.
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | `account_sid`, `auth_token` | The account's credentials |
 | `TWILIO_API_KEY`, `TWILIO_API_SECRET` | `api_key`, `api_secret` | An API key, `SK..`, used instead when both are set |
 
-It posts `To` and `Channel=sms` to `/v2/Services/{service}/Verifications`, and `To` and `Code` to
-`/v2/Services/{service}/VerificationCheck`, with basic auth and a 10-second timeout. The number is
+It posts `To` and `Channel=sms` to `https://verify.twilio.com/v2/Services/{service}/Verifications`,
+and `To` and `Code` to `.../VerificationCheck`, with basic auth and a 10-second timeout, through
+`laravel::http::client`, so `client::fake()` fakes it (README "Twilio Verify" has the answers). The number is
 in the body, never the URL. Twilio's answers become these refusals; any other is logged at `warn`
 by HTTP status and Twilio's error code only, as its messages can hold the number.
 
@@ -216,6 +223,11 @@ check. The code's row stays, and the next send replaces it.
 | `fake.sent()` | `Vec<Phone>`, oldest first, once per code |
 | `fake.fail_sends()` | From now on every send fails as `SendFailed`, after the number checks and limits, dispatching `SendRefused` and recording nothing |
 | `testing::verified(phone: &str)` | With the `testing` feature (for `[dev-dependencies]` only): a `VerifiedPhone` verified now, without a code, for unit tests; panics for a number that isn't one, and in production. Outside an application its `verified_at` is the system clock |
+| `CodeSent::fake(phone: &str)` | With `testing`: driver `"fake"`, no `ip` or `device`. Each `fake` panics for a number that isn't one, and its fields are public to change |
+| `SendRefused::fake(phone: &str, error: Error)` | With `testing`: `phone` set, no `ip` or `device` |
+| `CodeVerified::fake(phone: &str)`, `VerificationFailed::fake(phone: &str, error: Error)` | With `testing` |
+| `CountryPaused::fake(country: &str)` | With `testing`: `sent` 20, `baseline` 0 |
+| `CountryResumed::fake(country: &str)` | With `testing` |
 
 ## Database and commands
 
@@ -272,7 +284,7 @@ hour before was paused.
 | `log` | yes | The `log` driver |
 | `twilio-verify` | no | The `twilio-verify` driver and `TwilioVerifyConfig` |
 | `sms` | no | The `sms` driver and `SmsDriverConfig` |
-| `testing` | no | `testing::verified`; for `[dev-dependencies]` only |
+| `testing` | no | `testing::verified` and each event's `fake`; for `[dev-dependencies]` only |
 | `sanctum` | no | `VerifiedPhone::create_token` and `PendingDeviceToken`, with laravel-sanctum `=0.4.1` |
 
 Models and the code store need a database driver: build with one of `laravel/database-sqlite`,

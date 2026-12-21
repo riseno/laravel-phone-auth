@@ -60,12 +60,14 @@ pub enum Error {
     #[status(429)]
     TooManySends { retry_after: u64 },
 
-    /// Sending to the number's country is paused, as its sends this hour are far above its usual.
+    /// Sending to the number's country is paused for the rest of the hour, as its sends this hour
+    /// are far above its usual. `retry_after` is how many seconds until the hour ends; the user's
+    /// message gives it in minutes past 90 seconds.
     #[error(
-        "Sending to {country} is paused, as its sends this hour are far above its usual: watch for SMS pumping, or catch error.is_country_paused()"
+        "Sending to {country} is paused for {retry_after} more seconds, as its sends this hour are far above its usual: watch for SMS pumping, or catch error.is_country_paused()"
     )]
     #[status(503)]
-    CountryPaused { country: String },
+    CountryPaused { country: String, retry_after: u64 },
 
     /// The driver couldn't send the code. The cause is in the log, without the number or the code.
     #[error(
@@ -82,17 +84,17 @@ pub enum Error {
     #[status(503)]
     CheckFailed,
 
-    /// The code is wrong, or was used already. It counts as a try.
+    /// The code is wrong, or isn't the newest one sent. It counts as a try.
     #[error(
-        "The code is wrong or used already: ask for it again with error.message(), or catch error.is_invalid_code()"
+        "The code is wrong, or not the newest one sent: ask for it again with error.message(), or catch error.is_invalid_code()"
     )]
     #[status(422)]
     InvalidCode,
 
-    /// No code is waiting for the number: it expired, was used, was replaced by a newer one, or
-    /// none was sent.
+    /// No code is waiting for the number: it expired, was used (by another request at once
+    /// too), or none was sent.
     #[error(
-        "No code is waiting for this number, as it expired or none was sent: send a new one with PhoneAuth::send_code(), or catch error.is_expired_code()"
+        "No code is waiting for this number, as it expired, was used, or none was sent: send a new one with PhoneAuth::send_code(), or catch error.is_expired_code()"
     )]
     #[status(422)]
     ExpiredCode,
@@ -146,16 +148,15 @@ impl Error {
                 "We can't send codes to numbers in that country.".to_owned()
             }
             Self::TooManySends { retry_after } => {
-                let wait = match *retry_after {
-                    0 | 1 => "1 second".to_owned(),
-                    seconds @ ..=90 => format!("{seconds} seconds"),
-                    seconds => format!("{} minutes", seconds.div_ceil(60)),
-                };
-                format!("Too many codes requested. Try again in {wait}.")
+                format!(
+                    "Too many codes requested. Try again in {}.",
+                    wait(*retry_after)
+                )
             }
-            Self::CountryPaused { .. } => {
-                "We can't send codes to that country right now. Try again later.".to_owned()
-            }
+            Self::CountryPaused { retry_after, .. } => format!(
+                "We can't send codes to that country right now. Try again in {}.",
+                wait(*retry_after)
+            ),
             Self::SendFailed => "We couldn't send the code. Try again in a minute.".to_owned(),
             Self::CheckFailed => "We couldn't check the code. Try again in a minute.".to_owned(),
             Self::InvalidCode => "That code isn't right. Try again.".to_owned(),
@@ -199,12 +200,22 @@ impl Error {
     }
 }
 
+/// `seconds` in words, as the user's messages give a wait: in minutes, rounded up, past 90.
+fn wait(seconds: u64) -> String {
+    match seconds {
+        0 | 1 => "1 second".to_owned(),
+        ..=90 => format!("{seconds} seconds"),
+        _ => format!("{} minutes", seconds.div_ceil(60)),
+    }
+}
+
 /// The checks of [`PhoneAuthError`], one per variant, each with its doc comment and example.
 macro_rules! checks {
     ($($method:ident => $variant:ident,)*) => {
-        /// Checks on a `laravel::Error` for each refusal, so the common case needs no `match`:
-        /// `error.is_invalid_code()`. It's in the prelude. [`Error::from_laravel`] gets the
-        /// refusal back, to match on its fields.
+        /// Checks for each refusal, so the common case needs no `match`:
+        /// `error.is_invalid_code()`, on the `laravel::Error` the async calls return and on the
+        /// [`Error`] that `Phone::parse` does. It's in the prelude. [`Error::from_laravel`] gets
+        /// the refusal back, to match on its fields.
         ///
         /// ```no_run
         /// use laravel_phone_auth::prelude::*;
@@ -247,10 +258,18 @@ macro_rules! checks {
             }
         }
 
+        impl PhoneAuthError for Error {
+            $(
+                fn $method(&self) -> bool {
+                    matches!(self, Error::$variant { .. })
+                }
+            )*
+        }
+
         impl PhoneAuthError for laravel::Error {
             $(
                 fn $method(&self) -> bool {
-                    matches!(self.downcast_ref(), Some(Error::$variant { .. }))
+                    self.downcast_ref::<Error>().is_some_and(Error::$method)
                 }
             )*
         }
@@ -301,6 +320,19 @@ mod tests {
             Error::InvalidCode.body(),
             json!({ "message": "That code isn't right. Try again.", "error": "invalid_code" })
         );
+        assert_eq!(
+            Error::CountryPaused {
+                country: "GB".to_owned(),
+                retry_after: 2_700
+            }
+            .body(),
+            json!({
+                "message": "We can't send codes to that country right now. Try again in 45 minutes.",
+                "error": "country_paused",
+                "country": "GB",
+                "retry_after": 2_700,
+            })
+        );
         let wait = |retry_after| Error::TooManySends { retry_after }.message();
         assert_eq!(wait(1), "Too many codes requested. Try again in 1 second.");
         assert_eq!(
@@ -317,5 +349,15 @@ mod tests {
             config["message"], "Sign-in by phone isn't set up right yet.",
             "the developer's message stays in the log"
         );
+    }
+
+    #[test]
+    fn the_check_a_message_names_works_on_the_error_phone_parse_gives() {
+        let invalid = crate::Phone::parse("12345").unwrap_err();
+        assert!(invalid.to_string().contains("error.is_invalid_number()"));
+        assert!(invalid.is_invalid_number());
+        assert!(!invalid.is_not_mobile());
+        let wrapped: laravel::Error = invalid.into();
+        assert!(wrapped.is_invalid_number());
     }
 }

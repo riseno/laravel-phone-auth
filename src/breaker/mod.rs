@@ -167,6 +167,10 @@ pub(crate) async fn count(phone: &Phone) -> laravel::Result<Result<(), Error>> {
     }
     Ok(Err(Error::CountryPaused {
         country: country.to_owned(),
+        // At least 1, as the hour may have ended since the count.
+        retry_after: u64::try_from(
+            (hour.as_second() + 3_600 - laravel::now().timestamp().as_second()).max(1),
+        )?,
     }))
 }
 

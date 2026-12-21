@@ -33,16 +33,18 @@ impl ServiceProvider for PhoneAuthServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.migrations().add(migrations());
         app.instance(testing::Fakes::default());
-        // A client is told what the refusal is in plain words, with a 429's wait in
-        // `Retry-After`, and the developer's message, which names the calls to make, goes to the
-        // log. A setup mistake is the framework's 500, reported.
+        // A client is told what the refusal is in plain words, with the wait of a 429 or a paused
+        // country in `Retry-After`, and the developer's message, which names the calls to make,
+        // goes to the log. A setup mistake is the framework's 500, reported.
         app.errors().render(|refusal: &Error, request, status| {
             tracing::debug!(error = refusal.code(), "{refusal}");
             if status.as_u16() == 500 || !request.expects_json() {
                 return None;
             }
             let mut response = (status, Json(refusal.body())).into_response();
-            if let Error::TooManySends { retry_after } = refusal {
+            if let Error::TooManySends { retry_after } | Error::CountryPaused { retry_after, .. } =
+                refusal
+            {
                 response
                     .headers_mut()
                     .insert(header::RETRY_AFTER, (*retry_after).into());

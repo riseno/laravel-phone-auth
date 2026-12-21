@@ -123,7 +123,7 @@ Call `send_code` and `verify` outside any database transaction of yours: a rollb
 
 ## Checking the code
 
-`verify` counts the try, compares the code, and spends it, so it passes once, on one server:
+`verify` compares the code, then spends it if it's right or counts the try if not, so it passes once, on one server. A request that loses a race for the right code, such as a double tap or a retry, gets `ExpiredCode`, as a used code does:
 
 ```rust,no_run
 # use laravel_phone_auth::prelude::*;
@@ -141,11 +141,47 @@ Only the newest code sent to a number works, for `PHONE_AUTH_CODE_MINUTES` (10),
 
 By default the package stops at `VerifiedPhone`. Find or create the user by `verified.phone.e164()`, then issue their token with the crate you use.
 
+A user who has only a phone still needs what `#[derive(Authenticatable)]` asks for: make `phone` the username, give a `password` nobody knows, and keep the `remember_token`. In the users migration, put `table.string("phone").unique();` where `email` was. Then finding or creating the user is one call:
+
+```rust,ignore
+// src/models/user.rs
+use laravel::auth::{Authenticatable, RememberToken};
+use laravel::hash::PasswordHash;
+use laravel::model::{create, model};
+use laravel::time::Timestamp;
+use laravel_phone_auth::VerifiedPhone;
+
+#[model]
+#[derive(Authenticatable)]
+pub struct User {
+    pub id: i64,
+    #[auth(username)]
+    pub phone: String,
+    #[serde(skip)]
+    pub password: PasswordHash,
+    #[serde(skip)]
+    pub remember_token: Option<RememberToken>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl User {
+    /// The user whose number just verified, created on their first sign-in.
+    pub async fn for_phone(verified: &VerifiedPhone) -> laravel::Result<User> {
+        User::first_or_create(
+            User::phone.eq(verified.phone.e164()),
+            create!(User { password: laravel::str::random(40), .. }),   // no one's password
+        )
+        .await
+    }
+}
+```
+
 With the `sanctum` feature, `create_token` issues a [laravel-sanctum](https://crates.io/crates/laravel-sanctum) `=0.4.1` token, one per device:
 
 ```rust,ignore
 let verified = PhoneAuth::verify(&input.phone, &input.code).await?;
-let user = User::for_phone(&verified).await?;            // yours: find or create
+let user = User::for_phone(&verified).await?;            // as above: find or create
 let token = verified
     .create_token(&user, &input.device_id)               // named by the device's ID
     .expires_in(180.days())                              // default: never, as laravel-sanctum's
@@ -153,7 +189,7 @@ let token = verified
 Ok(Json(json!({ "token": token.plain_text_token })))
 ```
 
-It deletes the user's tokens named by that device ID, then creates one, so signing in again on a device revokes its last token and leaves the others. Sign-ins at once take turns through a lock in the cache store, on any number of servers, so the device keeps one token; call it outside a database transaction for that to hold. `.abilities([..])` narrows what the token may do (default `["*"]`). The user model needs an `i64` key, as laravel-sanctum's `HasApiTokens` does; sign-out, device lists and idle expiry are laravel-sanctum's and yours.
+It deletes the user's tokens named by that device ID, then creates one, so signing in again on a device revokes its last token and leaves the others. Sign-ins at once take turns through a lock in the cache store, on any number of servers, so the device keeps one token; call it outside a database transaction for that to hold. `.abilities([..])` narrows what the token may do (default `["*"]`). The user model needs `impl HasApiTokens for User {}` and an `i64` key, as laravel-sanctum's `HasApiTokens` does: a new app's `User` has `pub id: u64`, so change it to `pub id: i64` in `src/models/user.rs`. Sign-out, device lists and idle expiry are laravel-sanctum's and yours.
 
 ## Phone numbers
 
@@ -190,7 +226,7 @@ The client's limits are counted first, so a client over its own can't use up som
 
 After the limits, each send counts against its country's hour. Once a country's sends this hour reach `PHONE_AUTH_BREAKER_MULTIPLE` (5) times its hourly average of verified codes over the last 7 days, and at least `PHONE_AUTH_BREAKER_MINIMUM` (20), the breaker trips. The average is of codes people typed in, so the sends nobody verifies, which pumping's are, never raise it, however patiently an attacker stays under the most.
 
-**A trip pauses only that country, only for the rest of the hour, and only for new numbers.** Sends to numbers there that never verified are `CountryPaused` (503) until the hour ends; numbers that verified in the last `PHONE_AUTH_BREAKER_REMEMBER_DAYS` (180) still get their codes, so someone who trips the breaker on purpose keeps only new sign-ups out, not your users. Every other country keeps sending, and codes already sent still check out. The `CountryPaused` event fires once for your alerts, and `CountryResumed` with the first send after. The count and the check are one `UPDATE`, so every server stops at the same count.
+**A trip pauses only that country, only for the rest of the hour, and only for new numbers.** Sends to numbers there that never verified are `CountryPaused` (503) until the hour ends, with the seconds left in `retry_after` and `Retry-After`; numbers that verified in the last `PHONE_AUTH_BREAKER_REMEMBER_DAYS` (180) still get their codes, so someone who trips the breaker on purpose keeps only new sign-ups out, not your users. Every other country keeps sending, and codes already sent still check out. The `CountryPaused` event fires once for your alerts, and `CountryResumed` with the first send after. The count and the check are one `UPDATE`, so every server stops at the same count.
 
 **Before a launch or a campaign, raise `PHONE_AUTH_BREAKER_MINIMUM` first.** The average leaves paused hours out, so honest demand above the minimum from new numbers stays held at the minimum, hour after hour, until you raise it. Set it above the most codes one country should get in your busiest hour:
 
@@ -215,13 +251,13 @@ To know a number verified, the breaker keeps it in `phone_auth_numbers`: not the
 
 ## Handling refusals
 
-A refusal returned with `?` answers with its status, and a request that expects JSON gets the user's message, a code to match on, and the refusal's fields; a `429` sends its wait as `Retry-After` too:
+A refusal returned with `?` answers with its status, and a request that expects JSON gets the user's message, a code to match on, and the refusal's fields; a `429`, and a paused country's `503`, send their wait as `Retry-After` too:
 
 ```json
 { "message": "Too many codes requested. Try again in 42 seconds.", "error": "too_many_sends", "retry_after": 42 }
 ```
 
-In code, `PhoneAuthError` (in the prelude) checks each one, and `Error::from_laravel` gets the variant back:
+In code, `PhoneAuthError` (in the prelude) checks each one, on the `laravel::Error` the calls return and on the `Error` from `Phone::parse`, and `Error::from_laravel` gets the variant back:
 
 ```rust,no_run
 # use laravel_phone_auth::prelude::*;
@@ -260,6 +296,21 @@ pub async fn watch(event: Event<SendRefused>) -> laravel::Result<()> {
 }
 ```
 
+To test a listener on its own, give `app.listener` an event's `fake`, with the `testing` feature in `[dev-dependencies]` (see [Testing your app](#testing-your-app)). Each fills in what it isn't given, and the fields are public to change: `CodeSent::fake(phone)`, `SendRefused::fake(phone, error)`, `CodeVerified::fake(phone)`, `VerificationFailed::fake(phone, error)`, `CountryPaused::fake(country)` and `CountryResumed::fake(country)`.
+
+```rust,ignore
+use laravel::testing::prelude::*;
+use laravel_phone_auth::{Error, SendRefused};
+
+#[laravel::test]
+async fn a_refusal_is_logged(app: Application) -> laravel::Result<()> {
+    let mut refused = SendRefused::fake("+447700900123", Error::SendFailed);
+    refused.device = Some("iphone-1".to_owned());
+
+    app.listener(watch, refused).await
+}
+```
+
 ## Drivers
 
 | `PHONE_AUTH_DRIVER` | Feature | Codes |
@@ -282,6 +333,29 @@ TWILIO_AUTH_TOKEN=...
 An API key, `TWILIO_API_KEY` and `TWILIO_API_SECRET`, is used instead of the auth token when both are set. Production doesn't boot without the service and one pair.
 
 The number checks and the send limits still run first, so Twilio is never asked to text a number they refuse. The code's length, lifetime and tries are the service's settings in Twilio's console, not `PHONE_AUTH_CODE_LENGTH` and `PHONE_AUTH_MAX_ATTEMPTS`. Set `PHONE_AUTH_CODE_MINUTES` to the service's lifetime (10 minutes unless you change it), so `expires_in` matches. Twilio's refusals become the package's: a number it can't text is `InvalidNumber`, `NotMobile` or `CountryNotAllowed` (its geo permissions), its own send limits are `TooManySends`, and Fraud Guard and outages are `SendFailed`. When Twilio doesn't answer a check, `verify` refuses with `CheckFailed` (503), which doesn't count as a try. Under `testing::fake()` nothing reaches Twilio.
+
+To test the driver itself, fake Twilio's host with the HTTP client's fake instead. These are the answers the driver reads (the rest of the mapping is in [docs/api.md](docs/api.md#twilio-verify)):
+
+```rust,no_run
+use laravel::http::client;
+use serde_json::json;
+
+# fn example() {
+let twilio = client::fake()
+    .with(
+        "verify.twilio.com/v2/Services/*/Verifications",
+        client::response().status(201).json(json!({ "status": "pending" })),   // sent
+    )
+    .with(
+        "verify.twilio.com/v2/Services/*/VerificationCheck",
+        json!({ "status": "approved" }),   // passes; "pending" is InvalidCode
+    )
+    .prevent_stray_requests();
+// A refusal is Twilio's error body: 400 with { "code": 60200 } is InvalidNumber.
+let refused = client::response().status(400).json(json!({ "code": 60200 }));
+# let _ = (twilio, refused);
+# }
+```
 
 ### Laravel's SMS
 
@@ -306,26 +380,27 @@ PHONE_AUTH_SMS_MESSAGE="{code} is your Housebell code. It expires in {minutes} m
 
 `laravel_phone_auth::testing::fake()` records codes instead of texting them, whatever the driver, so a test reads the code back. The number checks, the limits, the code checks and the events are the real ones:
 
-```rust,no_run
+```rust,ignore
 use laravel::testing::prelude::*;
-use serde_json::json;
+use laravel_phone_auth::testing;
 
-# async fn example(app: laravel::Application) {
-let sms = app.scope(async || laravel_phone_auth::testing::fake()).await;
+#[laravel::test]
+async fn the_code_from_the_text_signs_in(app: Application) {
+    let sms = testing::fake();
 
-app.post("/auth/code").json(json!({ "phone": "+447700900123" })).await.assert_status(202);
-let code = sms.code_for("+447700900123");
-app.post("/auth/token")
-    .json(json!({ "phone": "+447700900123", "code": code }))
-    .await
-    .assert_ok();
-sms.assert_sent_to("+447700900123");
-# }
+    app.post("/auth/code").json(json!({ "phone": "+447700900123" })).await.assert_accepted();
+    let code = sms.code_for("+447700900123");
+    app.post("/auth/token")
+        .json(json!({ "phone": "+447700900123", "code": code }))
+        .await
+        .assert_ok();
+    sms.assert_sent_to("+447700900123");
+}
 ```
 
 It also has `assert_not_sent_to`, `assert_nothing_sent` and `sent()`, and `sms.fail_sends()` makes every send from then on fail as `SendFailed`, as a provider that's down would. It refuses to run in production.
 
-To unit-test the code that signs a person in without sending a code, turn on the `testing` feature in `[dev-dependencies]` only, and make a `VerifiedPhone` with `testing::verified`:
+To unit-test the code that signs a person in without sending a code, turn on the `testing` feature in `[dev-dependencies]` only, and make a `VerifiedPhone` with `testing::verified`. Give it the same `git`, and `rev` or `tag` if you pinned one, as in `[dependencies]`: Cargo refuses one crate from two sources.
 
 ```toml
 [dev-dependencies]
@@ -344,7 +419,7 @@ Outside tests only `PhoneAuth::verify` makes one, and `testing::verified` refuse
 - **What's kept.** One row per number that asked: the newest code's HMAC-SHA256 under `APP_KEY` (with the number, so no two numbers' digests match), its expiry and its tries. `phone-auth:prune` runs hourly and deletes expired rows, numbers and all. Codes keep working across an `APP_PREVIOUS_KEYS` rotation. With `twilio-verify` no code is kept: Twilio holds its codes. The breaker keeps counts a country an hour in `phone_auth_stats`, and the numbers that verified as a keyed hash in `phone_auth_numbers`, for `PHONE_AUTH_BREAKER_REMEMBER_DAYS`. The limits are kept in the cache under the same keyed hash, not the number, since the cache logs its keys and a plain hash of a number is found by hashing every number.
 - **What's logged.** Never a code or a full number, but the `log` driver's line, which shows the code with the number masked, and which production refuses. A provider's refusal (Twilio's, or Telnyx's through `sms`) is logged by HTTP status and error code only, as their messages can hold the number. `Phone`'s `Debug` is masked.
 - **Codes.** Six digits by default (6 to 10), from the operating system's randomness, compared in constant time.
-- **Many servers.** A try is counted by one `UPDATE .. WHERE code_hash = .. AND attempts < max`, compared only with the code it counted against, and a code spent by one `DELETE`, so tries at once on several servers share the count, a new code sent meanwhile gets no uncounted try, and a code passes once. The send limits are compare-and-swaps in the shared cache.
+- **Many servers.** A try is compared with the code it read, then a right one is spent by one `DELETE`, and a wrong one counted by one `UPDATE`, each `WHERE code_hash = .. AND attempts < max`. So tries at once on several servers share the count, a new code sent meanwhile gets no uncounted try, and a code passes once. A try whose statement found no row lost a race, and answers as the code now stands, whatever was typed. The send limits are compare-and-swaps in the shared cache.
 
 ## Limits
 

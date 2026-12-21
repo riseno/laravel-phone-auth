@@ -134,7 +134,8 @@ pub async fn send(request: ValidRequest<SendCode>) -> laravel::Result<(StatusCod
 3. counts the send against the device's and the IP's hourly limits, then the number's resend, hour
    and day limits, in that order: `TooManySends { retry_after }`. A refused send takes nothing from
    the limits after the one that refused it;
-4. ✓ (step 5) counts the send against the country's breaker: `CountryPaused { country }`; a send
+4. ✓ (step 5) counts the send against the country's breaker: `CountryPaused { country,
+   retry_after }`, the seconds to the hour's end; a send
    the driver couldn't make is taken off the count;
 5. sends: our own code (drawn from the OS's randomness, kept as its HMAC under `APP_KEY`, newest
    only, `PHONE_AUTH_CODE_MINUTES`, `PHONE_AUTH_MAX_ATTEMPTS` tries) through `log`, `sms` or
@@ -158,11 +159,12 @@ pub async fn token(Valid(input): Valid<SignIn>) -> laravel::Result<Json<Value>> 
 `verify(phone, code)`:
 
 1. refuses inside a transaction, and checks the number as `send_code` does;
-2. with our own codes: counts the try on the newest code in one `UPDATE .. WHERE attempts < max`,
-   so tries on every server share the count; compares the HMAC in constant time; spends a matching
-   code with one `DELETE`, so it passes once on one server. Refusals: `InvalidCode` (wrong, or used
-   already), `ExpiredCode` (none waiting: expired, spent, replaced or never sent),
-   `TooManyAttempts` (this code's tries are used up);
+2. with our own codes: reads the newest code and compares the HMAC in constant time; spends a
+   match with one `DELETE`, and counts a miss with one `UPDATE`, each `WHERE attempts < max`, so
+   tries on every server share the count and a code passes once on one server; a try whose
+   statement found no row answers as the code now stands. Refusals: `InvalidCode` (wrong, or not
+   the newest), `ExpiredCode` (none waiting: expired, spent, by a request at once too, or never
+   sent), `TooManyAttempts` (this code's tries are used up);
 3. with Twilio Verify ✓: Twilio's verdict, mapped to the same refusals, and `CheckFailed` (503,
    not a try) when Twilio doesn't answer;
 4. dispatches `CodeVerified`, or `VerificationFailed` with the refusal;
@@ -198,7 +200,7 @@ number in production as `InvalidNumber`.
 | `NotMobile` | 422 | Enter a mobile number. | |
 | `CountryNotAllowed` | 422 | We can't send codes to numbers in that country. | `country` |
 | `TooManySends` | 429 | Too many codes requested. Try again in 42 seconds. | `retry_after` |
-| `CountryPaused` | 503 | We can't send codes to that country right now. Try again later. | `country` |
+| `CountryPaused` | 503 | We can't send codes to that country right now. Try again in 45 minutes. | `country`, `retry_after` |
 | `SendFailed` | 503 | We couldn't send the code. Try again in a minute. | |
 | `CheckFailed` ✓ (step 2) | 503 | We couldn't check the code. Try again in a minute. | |
 | `InvalidCode` | 422 | That code isn't right. Try again. | |
@@ -207,13 +209,14 @@ number in production as `InvalidNumber`.
 | `InTransaction` | 500 | Sign-in by phone isn't set up right yet. | |
 | `Config` | 500 | Sign-in by phone isn't set up right yet. | `setting` |
 
-`PhoneAuthError` adds `error.is_invalid_code()` and the rest to `laravel::Error`, and
+`PhoneAuthError` adds `error.is_invalid_code()` and the rest to `laravel::Error` and `Error`, and
 `Error::from_laravel(&error)` gets the variant back.
 
 ## Events ✓
 
 Each is dispatched after the change, and a listener's error is reported, not returned: a failing
-listener never fails a sign-in. `Debug` masks the number.
+listener never fails a sign-in. `Debug` masks the number. With the `testing` feature, each has a
+`fake(..)` to test a listener with.
 
 | Event | Fields |
 | --- | --- |

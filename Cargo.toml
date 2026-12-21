@@ -26,8 +26,8 @@ log = []
 twilio-verify = []
 # Laravel's own `laravel::sms` (Telnyx), with our own codes.
 sms = []
-# `testing::verified(phone)`, a `VerifiedPhone` without a code, for the app's unit tests. Turn it
-# on in `[dev-dependencies]` only.
+# `testing::verified(phone)`, a `VerifiedPhone` without a code, and each event's `fake(..)`, for the
+# app's unit tests. Turn it on in `[dev-dependencies]` only.
 testing = []
 # `VerifiedPhone::create_token`: a laravel-sanctum token, one per device.
 sanctum = ["dep:laravel-sanctum"]

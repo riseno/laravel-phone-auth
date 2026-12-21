@@ -73,7 +73,8 @@ impl PhoneAuth {
     /// Check the `code` the person typed against the newest one sent to `phone`, and spend it, so
     /// it passes once.
     ///
-    /// It fails with `InvalidCode` for a wrong code, `ExpiredCode` when no code is waiting,
+    /// It fails with `InvalidCode` for a wrong code, `ExpiredCode` when no code is waiting (a
+    /// request that loses a race for the right code included, as for a used code),
     /// `TooManyAttempts` once the code had `PHONE_AUTH_MAX_ATTEMPTS` wrong tries, the number's
     /// refusals as [`send_code`](Self::send_code) has them, and `InTransaction` inside a database
     /// transaction. It dispatches `CodeVerified`, or `VerificationFailed` with the refusal.

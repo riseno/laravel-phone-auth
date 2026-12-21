@@ -35,6 +35,17 @@ fn refusals<T>(results: Vec<laravel::Result<T>>) -> (usize, Vec<Error>) {
     (passed, refused)
 }
 
+/// Assert that one of `results` passed, and that each of the others heard what a used code gets,
+/// never that the right code is wrong or out of tries, however many lost the race.
+fn assert_passed_once<T>(results: Vec<laravel::Result<T>>) {
+    let (passed, refused) = refusals(results);
+    assert_eq!(passed, 1, "{refused:?}");
+    assert!(
+        refused.iter().all(|error| *error == Error::ExpiredCode),
+        "{refused:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_code_passes_once_across_ten_servers() {
     let (cluster, fakes) = servers().await;
@@ -49,16 +60,7 @@ async fn a_code_passes_once_across_ten_servers() {
             Box::pin(async move { PhoneAuth::verify(TAYLOR, &code).await })
         })
         .await;
-    let (passed, refused) = refusals(results);
-    assert_eq!(passed, 1, "{refused:?}");
-    // Each try counts, so past the code's 5 the rest are out of tries.
-    assert!(
-        refused.iter().all(|error| matches!(
-            error,
-            Error::InvalidCode | Error::ExpiredCode | Error::TooManyAttempts
-        )),
-        "{refused:?}"
-    );
+    assert_passed_once(results);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -161,8 +163,7 @@ async fn through_the_log_driver_a_code_from_one_server_passes_once_on_ten() {
             Box::pin(async move { PhoneAuth::verify(TAYLOR, &code).await })
         })
         .await;
-    let (passed, refused) = refusals(results);
-    assert_eq!(passed, 1, "{refused:?}");
+    assert_passed_once(results);
 }
 
 #[cfg(feature = "sms")]
@@ -195,8 +196,7 @@ async fn through_the_sms_driver_ten_servers_text_a_number_once_and_its_code_pass
             Box::pin(async move { PhoneAuth::verify(TAYLOR, &code).await })
         })
         .await;
-    let (passed, refused) = refusals(results);
-    assert_eq!(passed, 1, "{refused:?}");
+    assert_passed_once(results);
 }
 
 #[cfg(feature = "twilio-verify")]
