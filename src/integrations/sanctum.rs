@@ -4,8 +4,8 @@
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 
-use laravel::cache;
 use laravel::time::{Dates, Span, ToSpan};
+use laravel::{cache, db};
 use laravel_sanctum::{HasApiTokens, NewAccessToken, PersonalAccessToken};
 
 use crate::VerifiedPhone;
@@ -109,36 +109,60 @@ impl<U> PendingDeviceToken<'_, U> {
     }
 }
 
+impl<U: HasApiTokens + Sync> PendingDeviceToken<'_, U> {
+    /// Replace the device's token under the user's lock.
+    async fn replace(&self) -> laravel::Result<NewAccessToken> {
+        // One lock for the user's sign-ins, as the device ID is the client's to choose.
+        let lock = format!(
+            "phone-auth:token:{}:{}",
+            U::META.morph,
+            U::META.key.get(self.user)
+        );
+        cache::lock(&lock, 10.seconds())?
+            .block(5.seconds())
+            .get(|| async {
+                self.user
+                    .tokens()
+                    .filter(PersonalAccessToken::name.eq(self.device.as_str()))
+                    .delete()
+                    .await?;
+                self.user
+                    .create_token(self.device.as_str())
+                    .abilities(self.abilities.iter().map(String::as_str))
+                    .expires_at(
+                        self.expires_in
+                            .map(|span| laravel::now().timestamp().plus(span)),
+                    )
+                    .await
+            })
+            .await
+    }
+}
+
 impl<'a, U: HasApiTokens + Sync> IntoFuture for PendingDeviceToken<'a, U> {
     type Output = laravel::Result<NewAccessToken>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send + 'a>>;
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            // One lock for the user's sign-ins, as the device ID is the client's to choose.
-            let lock = format!(
-                "phone-auth:token:{}:{}",
-                U::META.morph,
-                U::META.key.get(self.user)
-            );
-            cache::lock(&lock, 10.seconds())?
-                .block(5.seconds())
-                .get(|| async {
-                    self.user
-                        .tokens()
-                        .filter(PersonalAccessToken::name.eq(self.device.as_str()))
-                        .delete()
-                        .await?;
-                    self.user
-                        .create_token(self.device)
-                        .abilities(self.abilities)
-                        .expires_at(
-                            self.expires_in
-                                .map(|span| laravel::now().timestamp().plus(span)),
-                        )
-                        .await
-                })
-                .await
+            // On MySQL, sign-ins racing for the lock can have a lock statement ended as a
+            // deadlock (laravel-rust 0.4.0's database cache store doesn't retry its lock
+            // statements), so try again: a second replace still leaves the device one token.
+            let mut tries = 1;
+            loop {
+                match self.replace().await {
+                    Err(error) if tries < 3 && deadlocked(&error) => tries += 1,
+                    replaced => return replaced,
+                }
+            }
         })
     }
+}
+
+/// Whether the database ended a statement of `error`'s as a deadlock, which trying again settles.
+fn deadlocked(error: &laravel::Error) -> bool {
+    error
+        .downcast_ref::<db::DatabaseError>()
+        .and_then(db::DatabaseError::as_server_error)
+        .is_some_and(|server| server.kind == db::ErrorKind::Deadlock)
 }
