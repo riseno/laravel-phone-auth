@@ -25,9 +25,9 @@ impl VerifiedPhone {
     /// ```no_run
     /// use laravel::time::ToSpan;
     /// use laravel_phone_auth::PhoneAuth;
-    /// use laravel_sanctum::HasApiTokens;
+    /// use laravel_sanctum::{HasApiTokens, PersonalAccessToken};
     ///
-    /// # async fn example<U: HasApiTokens + Sync>(user: U) -> laravel::Result<()> {
+    /// # async fn example<U: HasApiTokens<Token = PersonalAccessToken> + Sync>(user: U) -> laravel::Result<()> {
     /// let verified = PhoneAuth::verify("+447700900123", "123456").await?;
     /// // Find or create the user whose phone is verified.phone.
     /// let token = verified
@@ -37,7 +37,7 @@ impl VerifiedPhone {
     /// println!("{}", token.plain_text_token.len());
     /// # Ok(()) }
     /// ```
-    pub fn create_token<'a, U: HasApiTokens + Sync>(
+    pub fn create_token<'a, U: HasApiTokens<Token = PersonalAccessToken> + Sync>(
         &self,
         user: &'a U,
         device: impl Into<String>,
@@ -58,9 +58,9 @@ impl VerifiedPhone {
 ///
 /// ```no_run
 /// use laravel::time::ToSpan;
-/// use laravel_sanctum::HasApiTokens;
+/// use laravel_sanctum::{HasApiTokens, PersonalAccessToken};
 ///
-/// # async fn example<U: HasApiTokens + Sync>(verified: laravel_phone_auth::VerifiedPhone, user: U) -> laravel::Result<()> {
+/// # async fn example<U: HasApiTokens<Token = PersonalAccessToken> + Sync>(verified: laravel_phone_auth::VerifiedPhone, user: U) -> laravel::Result<()> {
 /// let token = verified
 ///     .create_token(&user, "8c2f7a1e")
 ///     .abilities(["lists:read", "lists:write"])
@@ -82,7 +82,7 @@ impl<U> PendingDeviceToken<'_, U> {
     /// everything.
     ///
     /// ```no_run
-    /// # async fn example<U: laravel_sanctum::HasApiTokens + Sync>(verified: laravel_phone_auth::VerifiedPhone, user: U) -> laravel::Result<()> {
+    /// # async fn example<U: laravel_sanctum::HasApiTokens<Token = laravel_sanctum::PersonalAccessToken> + Sync>(verified: laravel_phone_auth::VerifiedPhone, user: U) -> laravel::Result<()> {
     /// verified.create_token(&user, "8c2f7a1e").abilities(["lists:read"]).await?;
     /// # Ok(()) }
     /// ```
@@ -101,7 +101,7 @@ impl<U> PendingDeviceToken<'_, U> {
     /// ```no_run
     /// use laravel::time::ToSpan;
     ///
-    /// # async fn example<U: laravel_sanctum::HasApiTokens + Sync>(verified: laravel_phone_auth::VerifiedPhone, user: U) -> laravel::Result<()> {
+    /// # async fn example<U: laravel_sanctum::HasApiTokens<Token = laravel_sanctum::PersonalAccessToken> + Sync>(verified: laravel_phone_auth::VerifiedPhone, user: U) -> laravel::Result<()> {
     /// verified.create_token(&user, "8c2f7a1e").expires_in(180.days()).await?;
     /// # Ok(()) }
     /// ```
@@ -117,7 +117,7 @@ impl<U> PendingDeviceToken<'_, U> {
     /// ```no_run
     /// use laravel::db;
     ///
-    /// # async fn example<U: laravel_sanctum::HasApiTokens + Sync>(verified: laravel_phone_auth::VerifiedPhone, user: U) -> laravel::Result<()> {
+    /// # async fn example<U: laravel_sanctum::HasApiTokens<Token = laravel_sanctum::PersonalAccessToken> + Sync>(verified: laravel_phone_auth::VerifiedPhone, user: U) -> laravel::Result<()> {
     /// verified
     ///     .create_token(&user, "8c2f7a1e")
     ///     .attributes(db::values! { device_name: "Taylor's iPhone", device_model: "iPhone16,2" })
@@ -130,7 +130,7 @@ impl<U> PendingDeviceToken<'_, U> {
     }
 }
 
-impl<U: HasApiTokens + Sync> PendingDeviceToken<'_, U> {
+impl<U: HasApiTokens<Token = PersonalAccessToken> + Sync> PendingDeviceToken<'_, U> {
     /// Replace the device's token under the user's lock.
     async fn replace(&self) -> laravel::Result<NewAccessToken> {
         // One lock for the user's sign-ins, as the device ID is the client's to choose.
@@ -164,14 +164,16 @@ impl<U: HasApiTokens + Sync> PendingDeviceToken<'_, U> {
     }
 }
 
-impl<'a, U: HasApiTokens + Sync> IntoFuture for PendingDeviceToken<'a, U> {
+impl<'a, U: HasApiTokens<Token = PersonalAccessToken> + Sync> IntoFuture
+    for PendingDeviceToken<'a, U>
+{
     type Output = laravel::Result<NewAccessToken>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send + 'a>>;
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             // On MySQL, sign-ins racing for the lock can have a lock statement ended as a
-            // deadlock (laravel-rust 0.4.0's database cache store doesn't retry its lock
+            // deadlock (laravel-rust 0.5.0's database cache store doesn't retry its lock
             // statements), so try again: a second replace still leaves the device one token.
             let mut tries = 1;
             loop {

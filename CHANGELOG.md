@@ -3,6 +3,20 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.0
+
+Released on 2026-12-27, for Laravel Rust 0.5 (`laravel-rust =0.5.0`). No migrations and no new errors. For Laravel Rust 0.4, stay on 0.1.
+
+### Changed
+
+- **Breaking:** requires laravel-rust 0.5.0.
+- **Breaking:** the `sanctum` feature requires laravel-sanctum 0.6 (`"0.6"`, no longer pinned to one version). Its `HasApiTokens` names the token model: add `type Token = PersonalAccessToken;` to your `impl HasApiTokens for User`.
+- **Breaking:** `VerifiedPhone::create_token` and `PendingDeviceToken` take users whose `Token` is Sanctum's `PersonalAccessToken`; a custom token model isn't supported.
+
+### Known
+
+- laravel-rust 0.5 runs a write outside a transaction again when the connection drops, so a write the database had already committed applies twice. Nothing sends a second code or issues a second token, but in that rare case: a wrong code costs two tries, or a right one is answered `ExpiredCode`; a send or a verification counts twice (in `phone_auth_stats`, or a send against its limits), or a failed send is uncounted twice; `CountryPaused` or `CountryResumed` isn't dispatched; and `create_token` returns an error for the token it stored, which the next sign-in on the device replaces.
+
 ## 0.1.1
 
 Released on 2026-12-21. No migrations and no new errors.

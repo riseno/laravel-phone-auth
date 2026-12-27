@@ -93,7 +93,7 @@ spends the code instead.
 | --- | --- |
 | `SentCode` | `resend_after: u64`, seconds until the number's limits allow its next code; `expires_in: u64`, seconds the code works. `Serialize`s as `{"resend_after", "expires_in"}`. |
 | `VerifiedPhone` | `phone: Phone`; `verified_at: Timestamp`. Only `verify` makes one, and in tests `testing::verified` (the `testing` feature). |
-| `VerifiedPhone::create_token<U: HasApiTokens + Sync>(&self, user: &U, device: impl Into<String>)` | With `sanctum`: `PendingDeviceToken`; awaited, `laravel::Result<laravel_sanctum::NewAccessToken>`. Under a lock in the cache store on `phone-auth:token:{morph}:{key}` (held up to 10 seconds, waited for up to 5, then a `423` `LockTimeout`), deletes the user's tokens named `device`, then creates one |
+| `VerifiedPhone::create_token<U: HasApiTokens<Token = PersonalAccessToken> + Sync>(&self, user: &U, device: impl Into<String>)` | With `sanctum`: `PendingDeviceToken`; awaited, `laravel::Result<laravel_sanctum::NewAccessToken>`. Under a lock in the cache store on `phone-auth:token:{morph}:{key}` (held up to 10 seconds, waited for up to 5, then a `423` `LockTimeout`), deletes the user's tokens named `device`, then creates one |
 | `.abilities(abilities: impl IntoIterator<Item = impl Into<String>>)` | `PendingDeviceToken`; default `["*"]` |
 | `.expires_in(span: Span)` | `PendingDeviceToken`; `expires_at` is now plus `span`; default `None`, never |
 | `.attributes(attributes: db::Values)` | `PendingDeviceToken`; columns the app added to `personal_access_tokens`, in the token's insert, through laravel-sanctum's `PendingToken::attributes`; Sanctum's columns keep its values; default none |
@@ -286,7 +286,7 @@ hour before was paused.
 | `twilio-verify` | no | The `twilio-verify` driver and `TwilioVerifyConfig` |
 | `sms` | no | The `sms` driver and `SmsDriverConfig` |
 | `testing` | no | `testing::verified` and each event's `fake`; for `[dev-dependencies]` only |
-| `sanctum` | no | `VerifiedPhone::create_token` and `PendingDeviceToken`, with laravel-sanctum `=0.4.1` |
+| `sanctum` | no | `VerifiedPhone::create_token` and `PendingDeviceToken`, with laravel-sanctum 0.6 |
 
 Models and the code store need a database driver: build with one of `laravel/database-sqlite`,
 `laravel/database-postgres` or `laravel/database-mysql`, as an app does.

@@ -22,7 +22,9 @@ pub struct User {
     pub updated_at: Option<Timestamp>,
 }
 
-impl HasApiTokens for User {}
+impl HasApiTokens for User {
+    type Token = PersonalAccessToken;
+}
 
 /// The token table with the columns an app added, as the app's own model reads them.
 #[model(table = "personal_access_tokens")]
