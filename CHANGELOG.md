@@ -3,6 +3,15 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 [Semantic Versioning](https://semver.org/).
 
+## 0.3.0
+
+Released on 2026-12-30, for Laravel Rust 0.7 (`laravel-rust =0.7.0`). No migrations and no new errors. For Laravel Rust 0.5, stay on 0.2.
+
+### Changed
+
+- **Breaking:** requires laravel-rust 0.7.0.
+- **Breaking:** the `sanctum` feature requires laravel-sanctum 0.7. Laravel Rust's `Authenticatable` has a `token_can` of its own, so check a token's abilities with `HasApiTokens::token_can(&user, ..)`.
+
 ## 0.2.0
 
 Released on 2026-12-27, for Laravel Rust 0.5 (`laravel-rust =0.5.0`). No migrations and no new errors. For Laravel Rust 0.4, stay on 0.1.

@@ -286,7 +286,7 @@ hour before was paused.
 | `twilio-verify` | no | The `twilio-verify` driver and `TwilioVerifyConfig` |
 | `sms` | no | The `sms` driver and `SmsDriverConfig` |
 | `testing` | no | `testing::verified` and each event's `fake`; for `[dev-dependencies]` only |
-| `sanctum` | no | `VerifiedPhone::create_token` and `PendingDeviceToken`, with laravel-sanctum 0.6 |
+| `sanctum` | no | `VerifiedPhone::create_token` and `PendingDeviceToken`, with laravel-sanctum 0.7 |
 
 Models and the code store need a database driver: build with one of `laravel/database-sqlite`,
 `laravel/database-postgres` or `laravel/database-mysql`, as an app does.

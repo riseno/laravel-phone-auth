@@ -78,7 +78,7 @@ pub struct PendingDeviceToken<'a, U> {
 }
 
 impl<U> PendingDeviceToken<'_, U> {
-    /// What the token may do, as laravel-sanctum's `token_can` checks. The default is `["*"]`,
+    /// What the token may do, as laravel-sanctum's `HasApiTokens::token_can` checks. The default is `["*"]`,
     /// everything.
     ///
     /// ```no_run
@@ -173,8 +173,9 @@ impl<'a, U: HasApiTokens<Token = PersonalAccessToken> + Sync> IntoFuture
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             // On MySQL, sign-ins racing for the lock can have a lock statement ended as a
-            // deadlock (laravel-rust 0.5.0's database cache store doesn't retry its lock
-            // statements), so try again: a second replace still leaves the device one token.
+            // deadlock (laravel-rust 0.7.0's database cache store doesn't retry all of
+            // its lock statements), so try again: a second replace still leaves the device one
+            // token.
             let mut tries = 1;
             loop {
                 match self.replace().await {

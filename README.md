@@ -10,16 +10,16 @@ Sign in with a mobile number and a one-time SMS code for Laravel Rust apps, with
 
 ## Requirements
 
-Rust 1.99, Laravel Rust 0.5 (`laravel-rust =0.5.0`), and PostgreSQL, MySQL or SQLite.
+Rust 1.99, Laravel Rust 0.7 (`laravel-rust =0.7.0`), and PostgreSQL, MySQL or SQLite.
 
 ## Install
 
 ```toml
 [dependencies]
-laravel-phone-auth = "0.2"
+laravel-phone-auth = "0.3"
 ```
 
-On laravel-rust 0.4, use laravel-phone-auth 0.1. The `log` driver is on by default. Add the features you use, such as `features = ["twilio-verify", "sanctum"]`.
+The previous minor is for laravel-rust 0.5: use laravel-phone-auth 0.2. On laravel-rust 0.4, use 0.1. The `log` driver is on by default. Add the features you use, such as `features = ["twilio-verify", "sanctum"]`.
 
 ## At a glance
 
@@ -179,7 +179,7 @@ impl User {
 }
 ```
 
-With the `sanctum` feature, `create_token` issues a [laravel-sanctum](https://crates.io/crates/laravel-sanctum) 0.6 token, one per device:
+With the `sanctum` feature, `create_token` issues a [laravel-sanctum](https://crates.io/crates/laravel-sanctum) 0.7 token, one per device:
 
 ```rust,ignore
 let verified = PhoneAuth::verify(&input.phone, &input.code).await?;
@@ -191,7 +191,7 @@ let token = verified
 Ok(Json(json!({ "token": token.plain_text_token })))
 ```
 
-It deletes the user's tokens named by that device ID, then creates one, so signing in again on a device revokes its last token and leaves the others. Sign-ins at once take turns through a lock in the cache store, on any number of servers, so the device keeps one token; call it outside a database transaction for that to hold. `.abilities([..])` narrows what the token may do (default `["*"]`), and `.attributes(db::values! { device_name: .., device_model: .. })` fills columns your app added to `personal_access_tokens` in the same insert (Sanctum's own columns keep its values). The user model needs `impl HasApiTokens for User { type Token = PersonalAccessToken; }` (`create_token` issues Sanctum's own token model, not a custom one) and an `i64` key, as that token model does: a new app's `User` has `pub id: u64`, so change it to `pub id: i64` in `src/models/user.rs`. Sign-out, device lists and idle expiry are laravel-sanctum's and yours.
+It deletes the user's tokens named by that device ID, then creates one, so signing in again on a device revokes its last token and leaves the others. Sign-ins at once take turns through a lock in the cache store, on any number of servers, so the device keeps one token; call it outside a database transaction for that to hold. `.abilities([..])` narrows what the token may do (default `["*"]`; check it with `HasApiTokens::token_can(&user, ..)`, as `Authenticatable` has a `token_can` of its own), and `.attributes(db::values! { device_name: .., device_model: .. })` fills columns your app added to `personal_access_tokens` in the same insert (Sanctum's own columns keep its values). The user model needs `impl HasApiTokens for User { type Token = PersonalAccessToken; }` (`create_token` issues Sanctum's own token model, not a custom one) and an `i64` key, as that token model does: a new app's `User` has `pub id: u64`, so change it to `pub id: i64` in `src/models/user.rs`. Sign-out, device lists and idle expiry are laravel-sanctum's and yours.
 
 ## Phone numbers
 
@@ -406,7 +406,7 @@ To unit-test the code that signs a person in without sending a code, turn on the
 
 ```toml
 [dev-dependencies]
-laravel-phone-auth = { version = "0.2", features = ["testing"] }
+laravel-phone-auth = { version = "0.3", features = ["testing"] }
 ```
 
 ```rust,ignore
